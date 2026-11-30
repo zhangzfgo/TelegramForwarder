@@ -1,0 +1,127 @@
+"""Validated drafts and snapshots for the web rule editor."""
+import hashlib
+import json
+import re
+from types import SimpleNamespace
+
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
+
+from enums.enums import ForwardMode
+
+
+class DraftModel(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+
+
+class ReplacementDraft(DraftModel):
+    id: int | None = Field(default=None, gt=0)
+    pattern: str = Field(min_length=1, max_length=2000)
+    content: str = Field(default='', max_length=16000)
+
+    @model_validator(mode='after')
+    def valid_regex(self):
+        try:
+            compiled = re.compile(self.pattern)
+            if self.pattern != '.*':
+                compiled.sub(self.content, '')  # Also validates backreferences.
+        except (re.error, IndexError) as exc:
+            raise ValueError(f'替换表达式或替换内容无效：{exc}') from exc
+        return self
+
+
+class KeywordDraft(DraftModel):
+    id: int | None = Field(default=None, gt=0)
+    keyword: str = Field(min_length=1, max_length=2000)
+    is_regex: StrictBool = False
+    is_blacklist: StrictBool = True
+
+    @model_validator(mode='after')
+    def valid_regex(self):
+        if self.is_regex:
+            try:
+                re.compile(self.keyword)
+            except re.error as exc:
+                raise ValueError(f'关键词正则无效：{exc}') from exc
+        return self
+
+
+class RuleDraft(DraftModel):
+    enable_rule: StrictBool
+    use_bot: StrictBool
+    forward_mode: ForwardMode
+    is_replace: StrictBool
+    enable_reverse_blacklist: StrictBool
+    enable_reverse_whitelist: StrictBool
+    replacements: list[ReplacementDraft] = Field(default_factory=list, max_length=200)
+    keywords: list[KeywordDraft] = Field(default_factory=list, max_length=500)
+
+    @model_validator(mode='after')
+    def valid_collections(self):
+        for items, key in (
+            (self.replacements, lambda r: (r.pattern, r.content)),
+            (self.keywords, lambda k: (k.keyword, k.is_regex, k.is_blacklist)),
+        ):
+            ids = [r.id for r in items if r.id is not None]
+            if len(set(ids)) != len(ids) or len({key(r) for r in items}) != len(items):
+                raise ValueError('列表中有重复规则，请合并后保存')
+        return self
+
+    def as_rule(self):
+        values = self.model_dump()
+        values['forward_mode'] = self.forward_mode
+        values['replace_rules'] = [SimpleNamespace(**r.model_dump()) for r in self.replacements]
+        values['keywords'] = [SimpleNamespace(**k.model_dump()) for k in self.keywords]
+        return SimpleNamespace(**values)
+
+
+class SaveDraft(RuleDraft):
+    revision: str = Field(min_length=64, max_length=64)
+
+
+class PreviewDraft(RuleDraft):
+    message: str = Field(max_length=16000)
+    sender_text: str = Field(default='', max_length=1000)
+
+
+EDIT_FIELDS = ('enable_rule', 'use_bot', 'forward_mode', 'is_replace',
+               'enable_reverse_blacklist', 'enable_reverse_whitelist')
+
+
+def snapshot(rule):
+    data = {name: bool(getattr(rule, name)) for name in EDIT_FIELDS
+            if name != 'forward_mode'}
+    data['forward_mode'] = rule.forward_mode.value
+    data['replacements'] = [{'id': r.id, 'pattern': r.pattern, 'content': r.content or ''}
+                            for r in rule.replace_rules]
+    data['keywords'] = [{'id': k.id, 'keyword': k.keyword or '', 'is_regex': bool(k.is_regex),
+                         'is_blacklist': bool(k.is_blacklist)}
+                        for k in sorted(rule.keywords, key=lambda k: k.id)]
+    return data
+
+
+def revision(rule):
+    data = snapshot(rule)
+    # Include settings which change preview semantics or the displayed destination.
+    data['context'] = {name: getattr(rule, name) for name in (
+        'source_chat_id', 'target_chat_id', 'source_topic_id', 'target_topic_id',
+        'enable_sync', 'is_ai', 'is_keyword_after_ai', 'is_filter_user_info', 'handle_mode',
+        'enable_only_push', 'only_rss')}
+    return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False,
+                                     default=lambda v: v.value).encode()).hexdigest()
+
+
+def editor_data(rule):
+    data = snapshot(rule)
+    notices = []
+    if rule.enable_sync:
+        notices.append('此页面仅保存当前规则，不会同步修改其他规则。')
+    if not rule.use_bot:
+        notices.append('用户原生转发保留原文，不执行替换和官网尾注；需改为机器人发送才能处理文字。')
+    if rule.is_filter_user_info:
+        notices.append('已开启发送者信息过滤。预览时请补充发送者信息，否则关键词判断可能与实际不同。')
+    if rule.is_ai or rule.is_keyword_after_ai:
+        notices.append('预览仅验证 AI 之前的文字过滤和替换，不调用 AI。AI 可能继续改写内容或拦截消息。')
+    if rule.handle_mode.value == 'EDIT' or rule.enable_only_push or rule.only_rss:
+        notices.append('此规则开启了编辑原文、仅推送或仅 RSS 模式；文本预览不代表一定发送到 Telegram。')
+    return {'id': rule.id, 'source': rule.source_label, 'target': rule.target_label,
+            'revision': revision(rule), 'draft': data, 'notices': notices}

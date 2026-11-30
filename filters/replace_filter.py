@@ -1,6 +1,6 @@
 import logging
-import re
 from filters.base_filter import BaseFilter
+from utils.text_replacements import apply_replacements
 
 logger = logging.getLogger(__name__)
 
@@ -29,28 +29,14 @@ class ReplaceFilter(BaseFilter):
             return True
         
         try:
-            # 应用所有替换规则
-            for replace_rule in rule.replace_rules:
-                if replace_rule.pattern == '.*':
-                    # 全文替换
-                    logger.info(f'执行全文替换:\n原文: "{message_text}"\n替换为: "{replace_rule.content or ""}"')
-                    message_text = replace_rule.content or ''
-                    break  # 如果是全文替换，就不继续处理其他规则
-                else:
-                    try:
-                        # 正则替换
-                        old_text = message_text
-                        matches = re.finditer(replace_rule.pattern, message_text)
-                        message_text = re.sub(
-                            replace_rule.pattern,
-                            replace_rule.content or '',
-                            message_text
-                        )
-                        if old_text != message_text:
-                            matched_texts = [m.group(0) for m in matches]
-                            logger.info(f'执行部分替换:\n原文: "{old_text}"\n匹配内容: {matched_texts}\n替换规则: "{replace_rule.pattern}" -> "{replace_rule.content}"\n替换后: "{message_text}"')
-                    except re.error as e:
-                        logger.error(f'替换规则格式错误: {replace_rule.pattern}, 错误: {str(e)}')
+            message_text, steps, errors = apply_replacements(message_text, rule)
+            for step in steps:
+                if step['changed']:
+                    logger.info('规则 %s: %s，匹配 %s 次，表达式: %s', rule.id,
+                                step['name'], step['matches'], step['pattern'])
+            for error in errors:
+                logger.error('规则 %s: %s', rule.id, error)
+            context.errors.extend(errors)
             
             # 更新上下文中的消息文本
             context.message_text = message_text

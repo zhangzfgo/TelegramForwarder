@@ -201,7 +201,7 @@ async def callback_page(event, rule_id, session, message, data):
             # 获取替换规则列表
             replace_rules = session.query(ReplaceRule).filter(
                 ReplaceRule.rule_id == rule.id
-            ).all()
+            ).order_by(*ReplaceRule.ordering()).all()
 
             await show_list(
                 event,

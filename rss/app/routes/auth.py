@@ -19,7 +19,7 @@ templates = Jinja2Templates(directory="rss/app/templates")
 db_ops = None
 
 # JWT 配置
-SECRET_KEY = secrets.token_hex(32)
+SECRET_KEY = os.getenv('WEB_SECRET_KEY') or secrets.token_hex(32)
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 1440  # 24小时
 
@@ -116,7 +116,9 @@ async def register_page(request: Request):
         users = db_session.query(User).all()
         if users:
             return RedirectResponse(url="/login", status_code=status.HTTP_302_FOUND)
-        return templates.TemplateResponse(request, "register.html")
+        return templates.TemplateResponse(request, "register.html", {
+            'setup_required': bool(os.getenv('WEB_ADMIN_USERNAME')),
+        })
     finally:
         db_session.close()
 
@@ -137,6 +139,20 @@ async def register(request: Request):
     
     db_session = get_session()
     try:
+        # Serialize first-account creation, including the POST endpoint.
+        db_session.execute(models.text('BEGIN IMMEDIATE'))
+        if db_session.query(User).first():
+            raise HTTPException(status_code=403, detail='已有账号，注册已关闭')
+        admin_username = os.getenv('WEB_ADMIN_USERNAME', '').strip()
+        if admin_username:
+            setup_token = os.getenv('WEB_SETUP_TOKEN', '')
+            if not setup_token:
+                raise HTTPException(status_code=503, detail='首次注册请先配置 WEB_SETUP_TOKEN')
+            if (username != admin_username or not secrets.compare_digest(
+                    str(form_data.get('setup_token', '')), setup_token)):
+                raise HTTPException(status_code=403, detail='管理员用户名或初始化口令不正确')
+        if not username or not username.strip() or not password or len(password) < 8:
+            raise HTTPException(status_code=400, detail='请输入用户名，密码至少需要 8 位')
         init_db_ops()
         user = await db_ops.create_user(db_session, username, password)
         if not user:
@@ -174,8 +190,9 @@ async def index(request: Request, user = Depends(get_current_user)):
     if not user:
         return RedirectResponse(url="/login", status_code=status.HTTP_302_FOUND)
     
-    # 直接重定向到 RSS 仪表盘
-    return RedirectResponse(url="/rss/dashboard", status_code=status.HTTP_302_FOUND)
+    from .rules import is_rules_admin
+    target = '/rules' if is_rules_admin(user) else '/rss/dashboard'
+    return RedirectResponse(url=target, status_code=status.HTTP_302_FOUND)
 
 @router.post("/rss/change_password")
 async def change_password(

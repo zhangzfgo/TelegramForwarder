@@ -3,6 +3,7 @@ services:
     image: ghcr.io/zhangzfgo/telegramforwarder:latest
     container_name: telegram-forwarder
     # 如果需要使用 RSS 功能，请取消以下注释
+    # Web 规则管理也使用此端口；通过反向代理访问时可直接代理容器的 8000 端口。
     # ports:
     #   - 9804:8000
     restart: unless-stopped

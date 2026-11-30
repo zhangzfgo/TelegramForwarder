@@ -135,6 +135,13 @@
                     <div class="alert alert-danger animate__animated animate__shakeX">{{ error }}</div>
                     {% endif %}
                     <form method="post" action="/register" class="slide-up" style="animation-delay: 0.3s;" id="registerForm">
+                        {% if setup_required %}
+                        <div class="mb-4">
+                            <label for="setup_token" class="form-label">管理员初始化口令</label>
+                            <input type="password" class="form-control" id="setup_token" name="setup_token" required autocomplete="off">
+                            <small>请输入部署时设置的 WEB_SETUP_TOKEN，用户名需与 WEB_ADMIN_USERNAME 一致。</small>
+                        </div>
+                        {% endif %}
                         <div class="mb-4">
                             <label for="username" class="form-label">用户名</label>
                             <input type="text" class="form-control" id="username" name="username" required 
@@ -246,4 +253,4 @@
         }
     </script>
 </body>
-</html> 
+</html>

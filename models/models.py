@@ -1,4 +1,4 @@
-from sqlalchemy import create_engine, Column, Integer, String, Boolean, ForeignKey, Enum, UniqueConstraint, inspect, text
+from sqlalchemy import create_engine, Column, Integer, String, Boolean, ForeignKey, Enum, UniqueConstraint, inspect, text, case
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import relationship, sessionmaker
 from enums.enums import ForwardMode, PreviewMode, MessageMode, AddMode, HandleMode
@@ -103,7 +103,8 @@ class ForwardRule(Base):
     source_chat = relationship('Chat', foreign_keys=[source_chat_id], back_populates='source_rules')
     target_chat = relationship('Chat', foreign_keys=[target_chat_id], back_populates='target_rules')
     keywords = relationship('Keyword', back_populates='rule')
-    replace_rules = relationship('ReplaceRule', back_populates='rule', cascade="all, delete-orphan")
+    replace_rules = relationship('ReplaceRule', back_populates='rule', cascade="all, delete-orphan",
+                                 order_by=lambda: ReplaceRule.ordering())
     media_types = relationship('MediaTypes', uselist=False, back_populates='rule', cascade="all, delete-orphan")
     media_extensions = relationship('MediaExtensions', back_populates='rule', cascade="all, delete-orphan")
     rss_config = relationship('RSSConfig', uselist=False, back_populates='rule', cascade="all, delete-orphan")
@@ -134,6 +135,11 @@ class ReplaceRule(Base):
     rule_id = Column(Integer, ForeignKey('forward_rules.id'), nullable=False)
     pattern = Column(String, nullable=False)  # 替换模式
     content = Column(String, nullable=True)   # 替换内容
+    position = Column(Integer, nullable=True)  # 未排序的新规则排在已排序规则之后
+
+    @classmethod
+    def ordering(cls):
+        return (case((cls.position.is_(None), 1), else_=0), cls.position, cls.id)
 
     # 关系
     rule = relationship('ForwardRule', back_populates='replace_rules')
@@ -393,6 +399,10 @@ def migrate_db(engine):
 
     # 添加缺失的列
     with engine.begin() as connection:
+        if 'replace_rules' in existing_tables:
+            replace_columns = {c['name'] for c in inspector.get_columns('replace_rules')}
+            if 'position' not in replace_columns:
+                connection.execute(text('ALTER TABLE replace_rules ADD COLUMN position INTEGER'))
         # 添加forward_rules表的列
         for column, sql in forward_rules_new_columns.items():
             if column not in forward_rules_columns:

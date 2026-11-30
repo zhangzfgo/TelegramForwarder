@@ -118,12 +118,13 @@ async def start_clients():
         chat_updater = ChatUpdater(user_client)
         await chat_updater.start()
 
-        # 如果启用了 RSS 服务
-        if os.getenv('RSS_ENABLED', '').lower() == 'true':
+        # RSS 和转发规则后台共用 Web 服务，可独立开启规则管理。
+        web_enabled = os.getenv('WEB_ENABLED', '').lower() == 'true'
+        if os.getenv('RSS_ENABLED', '').lower() == 'true' or web_enabled:
             try:
-                rss_host = os.getenv('RSS_HOST', '0.0.0.0')
-                rss_port = int(os.getenv('RSS_PORT', '8000'))
-                logger.info(f"正在启动 RSS 服务 (host={rss_host}, port={rss_port})")
+                rss_host = (os.getenv('WEB_HOST') if web_enabled else None) or os.getenv('RSS_HOST', '0.0.0.0')
+                rss_port = int((os.getenv('WEB_PORT') if web_enabled else None) or os.getenv('RSS_PORT', '8000'))
+                logger.info(f"正在启动 Web 服务 (host={rss_host}, port={rss_port})")
                 
                 # 在新进程中启动 RSS 服务
                 rss_process = multiprocessing.Process(

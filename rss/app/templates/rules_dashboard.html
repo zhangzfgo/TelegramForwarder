@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="csrf-token" content="{{ csrf_token }}">
+    <title>转发规则 · TG Forwarder</title>
+    <link rel="stylesheet" href="/admin-assets/rules.css">
+    <script src="/admin-assets/rules.js" defer></script>
+</head>
+<body>
+    <header class="topbar">
+        <a class="brand" href="/rules"><span class="brand-icon" aria-hidden="true">↗</span> TG Forwarder <span class="muted">/ 规则管理</span></a>
+        <nav aria-label="主导航"><a href="/rss/dashboard">RSS 管理</a><span class="account">{{ user.username }}</span><a href="/logout">退出</a></nav>
+    </header>
+    <div class="workspace">
+        <aside class="sidebar">
+            <div class="sidebar-heading"><h1>转发规则 <span id="rule-count" class="count">—</span></h1><button id="refresh" class="icon-button" aria-label="刷新规则列表" title="刷新规则列表">↻</button></div>
+            <label class="sr-only" for="search">搜索来源、目标或规则编号</label>
+            <input id="search" type="search" placeholder="搜索来源、目标或编号…">
+            <div id="rule-list" class="rule-list" aria-label="选择转发规则"><p class="muted">正在加载规则…</p></div>
+            <p class="sidebar-note">直接选择要编辑的规则。保存只作用于当前规则，无需在群里切换。</p>
+        </aside>
+        <main id="main">
+            <div id="empty" class="empty-state"><span class="empty-icon" aria-hidden="true">↗</span><h2>选择一条转发规则</h2><p>在左侧选择来源，开始清理广告和调整消息内容。</p></div>
+            <div id="editor" hidden>
+                <div class="editor-heading"><div><div class="eyebrow" id="rule-label"></div><h2 id="source-title"></h2><p id="target-title" class="muted"></p></div><span id="save-state" class="pill">已保存</span></div>
+                <div id="notices" aria-live="polite"></div>
+                <fieldset id="draft-fields">
+                    <div class="editor-grid">
+                        <div class="settings-column">
+                            <section class="card" aria-labelledby="basic-heading">
+                                <div class="section-title"><span class="section-number">01</span><h3 id="basic-heading">转发设置</h3></div>
+                                <div class="form-grid">
+                                    <label class="checkbox-label"><input id="enable-rule" type="checkbox">启用这条规则</label>
+                                    <label>发送方式<select id="use-bot"><option value="true">机器人发送 · 可处理文字</option><option value="false">用户原生转发 · 保留原文</option></select></label>
+                                    <label>过滤模式<select id="forward-mode"><option value="blacklist">仅黑名单</option><option value="whitelist">仅白名单</option><option value="blacklist_then_whitelist">先黑名单后白名单</option><option value="whitelist_then_blacklist">先白名单后黑名单</option></select></label>
+                                </div>
+                                <p id="mode-note" class="hint"></p>
+                            </section>
+                            <section class="card" aria-labelledby="replace-heading">
+                                <div class="section-title"><span class="section-number">02</span><h3 id="replace-heading">广告清理与文字替换</h3></div>
+                                <label class="checkbox-label"><input id="is-replace" type="checkbox">执行以下替换规则</label>
+                                <div class="ad-builder">
+                                    <label for="ad-terms">要清理的广告文字或链接 <span class="muted">每行一项</span></label>
+                                    <textarea id="ad-terms" rows="2" placeholder="https://t.me/xhub888&#10;https://t.me/xstock8"></textarea>
+                                    <div class="inline-actions"><label class="sr-only" for="ad-action">清理方式</label><select id="ad-action"><option value="line">删除包含这些内容的整行</option><option value="text">只删除匹配的文字</option></select><button id="add-ad" class="button secondary" type="button">添加清理规则</button></div>
+                                </div>
+                                <p class="hint">按从上到下的顺序处理，替换内容留空即删除。高级表达式使用 Python 正则。</p>
+                                <div id="replacements"></div>
+                                <button id="add-replacement" class="button subtle" type="button">＋ 添加自定义替换</button>
+                            </section>
+                            <section class="card" aria-labelledby="footer-heading">
+                                <div class="section-title"><span class="section-number">03</span><h3 id="footer-heading">官网尾注</h3></div>
+                                <label for="footer-url">官网地址</label><input id="footer-url" type="url" placeholder="https://tradok.cc" autocomplete="url">
+                                <button id="apply-footer" class="button subtle" type="button">添加 / 更新官网替换</button>
+                                <p class="hint">点击按钮后，在上方替换列表添加或更新现有格式的官网规则，并放到末尾；保存后生效。与其他替换共用开关，可在列表中直接编辑、移动或删除。</p>
+                            </section>
+                            <section class="card" aria-labelledby="keyword-heading">
+                                <div class="section-title"><span class="section-number">04</span><h3 id="keyword-heading">黑白名单</h3></div>
+                                <p class="hint">关键词在文字替换之前检查；普通关键词忽略大小写。</p>
+                                <div id="keyword-warning" class="notice warning" hidden></div>
+                                <div id="keywords"></div>
+                                <div class="inline-actions"><button id="add-blacklist" class="button subtle" type="button">＋ 黑名单关键词</button><button id="add-whitelist" class="button subtle" type="button">＋ 白名单关键词</button></div>
+                                <details><summary>反转设置</summary><p class="hint">沿用机器人的高级过滤行为，修改后请用右侧预览确认。</p><label class="checkbox-label"><input id="reverse-blacklist" type="checkbox">反转黑名单</label><label class="checkbox-label"><input id="reverse-whitelist" type="checkbox">反转白名单</label></details>
+                            </section>
+                        </div>
+                        <aside class="preview-column" aria-labelledby="preview-heading">
+                            <section class="card preview-card">
+                                <div class="section-title"><span class="preview-dot"></span><h3 id="preview-heading">消息效果预览</h3></div>
+                                <p class="hint">使用当前尚未保存的配置，仅测试文字过滤与替换，不会向 Telegram 发送消息。</p>
+                                <label for="preview-input">粘贴原始消息</label><textarea id="preview-input" rows="9" placeholder="粘贴包含广告的完整消息…"></textarea>
+                                <label for="sender-text">发送者信息 <span class="muted">开启发送者过滤时填写</span></label><input id="sender-text" placeholder="用户名、名称或 ID">
+                                <button id="run-preview" class="button secondary full" type="button">预览处理结果</button>
+                                <div id="preview-result" hidden aria-live="polite"><p id="preview-status" class="result-status"></p><p class="hint" id="preview-scope"></p><pre id="preview-output"></pre><ol id="preview-steps"></ol><div id="preview-notices"></div></div>
+                            </section>
+                        </aside>
+                    </div>
+                </fieldset>
+                <footer class="savebar"><span id="save-caption">修改后保存，后续新消息即可使用。</span><div><button id="reload-rule" class="button secondary" type="button">重新加载</button><button id="save-rule" class="button primary" type="button">保存当前规则</button></div></footer>
+            </div>
+        </main>
+    </div>
+    <div id="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

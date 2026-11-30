@@ -1,0 +1,227 @@
+"""Integration coverage for scoped writes, preview parity and authentication."""
+import asyncio
+import re
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, inspect, text
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from filters.replace_filter import ReplaceFilter
+from models.db_operations import DBOperations
+from models.models import Base, Chat, ForwardRule, Keyword, ReplaceRule, migrate_db
+from rss.app.routes import auth, rules
+from rss.main import app
+from utils.rule_editor import PreviewDraft
+from utils.rule_preview import preview_text
+from utils.text_replacements import apply_replacements
+
+
+AD_PATTERN = r'(?m)^[^\r\n]*(?:xhub888|xstock8)[^\r\n]*(?:\r?\n|$)'
+WEBSITE_RULE = {'pattern': r'\s{0}\Z', 'content': r'\n\n官网：https://tradok.cc'}
+
+
+class RuleEditorTests(unittest.TestCase):
+    def setUp(self):
+        engine = create_engine('sqlite://', connect_args={'check_same_thread': False}, poolclass=StaticPool)
+        self.addCleanup(engine.dispose)
+        Base.metadata.create_all(engine)
+        self.sessions = sessionmaker(engine)
+        for module in (auth, rules):
+            patcher = patch.object(module, 'get_session', self.sessions)
+            patcher.start(); self.addCleanup(patcher.stop)
+        patcher = patch.object(auth, 'db_ops', DBOperations())
+        patcher.start(); self.addCleanup(patcher.stop)
+        patcher = patch.dict('os.environ', {'WEB_ADMIN_USERNAME':'owner', 'WEB_SETUP_TOKEN':'setup-secret'})
+        patcher.start(); self.addCleanup(patcher.stop)
+        with self.sessions() as session:
+            source = Chat(id=1, name='币圈实盘监控', telegram_chat_id='111')
+            target = Chat(id=2, name='tradok/同步', telegram_chat_id='222', current_rule_id=5)
+            session.add_all([source, target])
+            session.add_all([
+                ForwardRule(id=5, source_chat_id=1, target_chat_id=2, target_topic_id=10),
+                ForwardRule(id=7, source_chat_id=1, target_chat_id=2, target_topic_id=20,
+                            is_replace=True, enable_sync=True),
+            ])
+            session.add_all([
+                ReplaceRule(id=41, rule_id=7, pattern='first', content='second'),
+                ReplaceRule(id=42, rule_id=7, pattern='second', content='third'),
+                ReplaceRule(id=51, rule_id=5, pattern='keep', content='untouched'),
+                Keyword(id=61, rule_id=7, keyword='blocked', is_blacklist=True),
+            ])
+            session.commit()
+        self.client = TestClient(app, follow_redirects=False)
+        self.addCleanup(self.client.close)
+
+    def login(self):
+        response = self.client.post('/register', data={
+            'username':'owner', 'password':'test-password', 'confirm_password':'test-password',
+            'setup_token':'setup-secret',
+        })
+        self.assertEqual(response.status_code, 302, response.text)
+        response = self.client.get('/rules')
+        self.assertEqual(response.status_code, 200)
+        self.headers = {'X-CSRF-Token': re.search(r'name="csrf-token" content="([^"]+)"', response.text)[1]}
+
+    def data(self, rule_id=7):
+        response = self.client.get(f'/api/rules/{rule_id}')
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()
+
+    def save(self, data):
+        return self.client.put('/api/rules/7', json={**data['draft'], 'revision':data['revision']}, headers=self.headers)
+
+    def test_auth_admin_scope_csrf_and_closed_registration(self):
+        self.assertEqual(self.client.get('/rules').headers['location'], '/login')
+        self.assertEqual(self.client.get('/api/rules').status_code, 401)
+        self.assertEqual(self.client.post('/register', data={
+            'username':'owner', 'password':'test-password', 'confirm_password':'test-password',
+            'setup_token':'wrong',
+        }).status_code, 403)
+        self.login()
+        self.assertEqual(self.client.get('/').headers['location'], '/rules')
+        data = self.data()
+        self.assertEqual(self.client.put('/api/rules/7', json={**data['draft'], 'revision':data['revision']}).status_code, 403)
+        self.assertEqual(self.client.post('/register', data={
+            'username':'other', 'password':'test-password', 'confirm_password':'test-password',
+        }).status_code, 403)
+        with patch.dict('os.environ', {'WEB_ADMIN_USERNAME':'another-owner'}):
+            self.assertEqual(self.client.get('/api/rules').status_code, 403)
+            self.assertEqual(self.client.get('/rules').status_code, 403)
+
+    def test_save_orders_rules_preserves_ids_and_other_route_and_selection(self):
+        self.login()
+        data = self.data()
+        self.assertIn('Topic 20', data['target'])
+        data['draft']['replacements'].reverse()
+        data['draft']['replacements'].append({'id':None, 'pattern':AD_PATTERN, 'content':''})
+        data['draft']['keywords'][0]['keyword'] = 'new-block'
+        data['draft']['replacements'].append(WEBSITE_RULE.copy())
+        response = self.save(data)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual([r['id'] for r in response.json()['draft']['replacements'][:2]], [42,41])
+        with self.sessions() as session:
+            self.assertEqual(session.get(Chat, 2).current_rule_id, 5)
+            self.assertEqual(session.get(ReplaceRule, 51).content, 'untouched')
+            self.assertEqual(session.get(ForwardRule, 7).target_topic_id, 20)
+            self.assertEqual(session.get(Keyword, 61).keyword, 'new-block')
+            ordered = asyncio.run(DBOperations().get_replace_rules(session, 7))
+            self.assertEqual([r.id for r in ordered[:2]], [42,41])
+        self.assertEqual(self.save(data).status_code, 409)
+
+    def test_rejects_invalid_patterns_foreign_ids_and_duplicate_rows(self):
+        self.login()
+        for replacements, status in (
+            ([{'pattern':'(', 'content':''}], 422),
+            ([{'pattern':'(a)', 'content':r'\2'}], 422),
+            ([{'id':51, 'pattern':'steal', 'content':''}], 400),
+            ([{'pattern':'a','content':''}, {'pattern':'a','content':''}], 422),
+        ):
+            data = self.data()
+            data['draft']['replacements'] = replacements
+            response = self.save(data)
+            self.assertEqual(response.status_code, status, response.text)
+        self.assertEqual(len(self.data()['draft']['replacements']), 2)
+
+    def test_existing_website_replacement_is_preserved_on_read_and_save(self):
+        self.login()
+        with self.sessions() as session:
+            session.add(ReplaceRule(rule_id=7, pattern=r'\s{0}\Z', content=r'\n\n官网：https://tradok.cc'))
+            session.commit()
+        data = self.data()
+        self.assertNotIn('footer_url', data['draft'])
+        self.assertNotIn('footer_enabled', data['draft'])
+        self.assertEqual(len(data['draft']['replacements']), 3)
+        original = data['draft']['replacements'][-1]
+        self.assertEqual(original['pattern'], WEBSITE_RULE['pattern'])
+        self.assertEqual(original['content'], WEBSITE_RULE['content'])
+        with self.sessions() as session:
+            self.assertEqual(session.query(ReplaceRule).filter_by(rule_id=7).count(), 3)
+        response = self.save(data)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['draft']['replacements'][-1], original)
+        with self.sessions() as session:
+            self.assertEqual(session.query(ReplaceRule).filter_by(rule_id=7).count(), 3)
+
+    def test_preview_uses_live_filters_does_not_save_or_send(self):
+        self.login()
+        data = self.data()
+        d = data['draft']
+        d['replacements'] = [{'pattern':AD_PATTERN,'content':''}, WEBSITE_RULE.copy()]
+        message = '保留正文\n👉 [X币圈社区](https://t.me/xhub888)   [X美股社区](https://t.me/xstock8)'
+        response = self.client.post('/api/rules/7/preview', json={**d,'message':message}, headers=self.headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        result = response.json()
+        self.assertTrue(result['allowed'])
+        self.assertEqual(result['text'], '保留正文\n\n\n官网：https://tradok.cc')
+        context = SimpleNamespace(rule=PreviewDraft(**d,message=message).as_rule(),
+                                  message_text=message, errors=[])
+        context.rule.id = 7
+        asyncio.run(ReplaceFilter()._process(context))
+        self.assertEqual(context.message_text, result['text'])
+        self.assertEqual(self.data()['revision'], data['revision'])
+
+    def test_preview_native_forwarding_and_empty_whitelist(self):
+        self.login()
+        d = self.data()['draft']
+        d['use_bot'] = False
+        d['replacements'].append(WEBSITE_RULE.copy())
+        for mode, allowed in [('blacklist',True),('whitelist',False)]:
+            d['forward_mode'] = mode
+            response = self.client.post('/api/rules/7/preview',json={**d,'message':'first'},headers=self.headers)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()['allowed'], allowed)
+            self.assertEqual(response.json()['text'], 'first' if allowed else '')
+            self.assertEqual(response.json()['steps'], [])
+
+
+class TextProcessingTests(unittest.TestCase):
+    def test_preview_timeout_and_recovery(self):
+        draft = PreviewDraft(enable_rule=True,use_bot=True,forward_mode='blacklist',is_replace=True,
+                             enable_reverse_blacklist=False,enable_reverse_whitelist=False,
+                             keywords=[],
+                             replacements=[{'pattern':'(a+)+b','content':''}],message='a'*10000)
+        with self.assertRaisesRegex(ValueError, '超时'):
+            preview_text(draft, timeout=2)
+        self.assertTrue(preview_text(draft.model_copy(update={'message':'ab'}))['allowed'])
+
+    def test_website_uses_existing_replace_switch_order_and_full_replace_semantics(self):
+        draft = PreviewDraft(enable_rule=True,use_bot=True,forward_mode='blacklist',is_replace=True,
+                             enable_reverse_blacklist=False,enable_reverse_whitelist=False,
+                             keywords=[],
+                             replacements=[{'pattern':'.*','content':'新正文'},
+                                           WEBSITE_RULE.copy()],message='原文')
+        self.assertEqual(apply_replacements(draft.message,draft.as_rule())[0], '新正文')
+        draft.is_replace = False
+        self.assertEqual(apply_replacements(draft.message,draft.as_rule())[0], '原文')
+        draft = PreviewDraft(**{**draft.model_dump(), 'is_replace':True,
+                                'replacements':[WEBSITE_RULE.copy()]})
+        self.assertEqual(apply_replacements(draft.message,draft.as_rule())[0], '原文\n\n官网：https://tradok.cc')
+
+    def test_additive_migration_preserves_old_data_and_is_idempotent(self):
+        engine = create_engine('sqlite://')
+        self.addCleanup(engine.dispose)
+        Base.metadata.create_all(engine)
+        with sessionmaker(engine)() as session:
+            session.add_all([Chat(id=1,telegram_chat_id='1',name='source'),
+                             Chat(id=2,telegram_chat_id='2',name='target')])
+            session.add(ForwardRule(id=7,source_chat_id=1,target_chat_id=2))
+            session.add(ReplaceRule(id=41,rule_id=7,pattern='old',content='keep'))
+            session.commit()
+        with engine.begin() as connection:
+            connection.execute(text('ALTER TABLE replace_rules DROP COLUMN position'))
+        before_columns = {c['name'] for c in inspect(engine).get_columns('forward_rules')}
+        migrate_db(engine)
+        migrate_db(engine)
+        self.assertEqual({c['name'] for c in inspect(engine).get_columns('forward_rules')}, before_columns)
+        self.assertNotIn('footer_enabled', before_columns)
+        self.assertNotIn('footer_url', before_columns)
+        with engine.connect() as connection:
+            self.assertEqual(connection.execute(text('SELECT id,pattern,content,position FROM replace_rules')).one(), (41,'old','keep',None))
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -3,6 +3,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from rss.app.routes.auth import router as auth_router
 from rss.app.routes.rss import router as rss_router
+from rss.app.routes.rules import router as rules_router
 from rss.app.api.endpoints import feed
 import uvicorn
 import logging
@@ -21,10 +22,12 @@ sys.path.append(str(root_dir))
 logger = logging.getLogger(__name__)
 
 app = FastAPI(title="TG Forwarder RSS")
+app.mount('/admin-assets', StaticFiles(directory=root_dir / 'rss/app/static'), name='admin-assets')
 
 # 注册路由
 app.include_router(auth_router)
 app.include_router(rss_router)
+app.include_router(rules_router)
 app.include_router(feed.router)
 
 # 模板配置
@@ -38,4 +41,4 @@ def run_server(host: str = "0.0.0.0", port: int = 8000):
 if __name__ == "__main__":
     # 只有在直接运行时才设置日志（而不是被导入时）
     setup_logging()
-    run_server() 
+    run_server()

@@ -537,7 +537,7 @@ class DBOperations:
         """
         return session.query(ReplaceRule).filter(
             ReplaceRule.rule_id == rule_id
-        ).all()
+        ).order_by(*ReplaceRule.ordering()).all()
 
     async def delete_replace_rules(self, session, rule_id, indices):
         """删除指定索引的替换规则
