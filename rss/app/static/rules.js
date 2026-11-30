@@ -51,7 +51,7 @@
   function setBusy(value) {
     busy = value;
     $("draft-fields").disabled = value;
-    for (const id of ["save-rule", "reload-rule", "refresh"])
+    for (const id of ["save-rule", "reload-rule", "refresh", "new-rule"])
       $(id).disabled = value;
     document.querySelectorAll(".rule-item").forEach((item) => {
       item.disabled = value;
@@ -141,7 +141,7 @@
           "p",
           routes.length
             ? "没有匹配的规则"
-            : "还没有转发规则，请先在 Telegram 中绑定来源。",
+            : "还没有转发规则，点击“新增规则”绑定来源与目标。",
           "hint",
         ),
       );
@@ -353,6 +353,107 @@
   }
   $("search").addEventListener("input", renderRoutes);
   $("refresh").addEventListener("click", loadRoutes);
+  let chats = [], creating = false, loadingChats = false;
+  function renderChats() {
+    const query = $("chat-search").value.toLowerCase().trim();
+    for (const id of ["source-chat", "target-chat"]) {
+      const select = $(id), selected = select.value;
+      select.replaceChildren(new Option("请选择聊天", ""));
+      for (const chat of chats) {
+        // Keep an already selected endpoint visible while filtering the other.
+        if (chat.id !== selected && !`${chat.name} ${chat.id}`.toLowerCase().includes(query)) continue;
+        select.append(new Option(`${chat.name}${chat.is_forum ? " · 话题群" : ""} (${chat.id})`, chat.id));
+      }
+      select.value = selected;
+    }
+  }
+  function syncTopicInput(endpoint) {
+    const chat = chats.find((item) => item.id === $(`${endpoint}-chat`).value);
+    const input = $(`${endpoint}-topic`);
+    input.disabled = !chat?.is_forum;
+    if (input.disabled) input.value = "0";
+  }
+  async function loadChats() {
+    if (loadingChats || creating) return;
+    loadingChats = true;
+    $("create-fields").disabled = true;
+    $("submit-create").disabled = true;
+    $("chats-status").textContent = "正在读取聊天…";
+    $("create-error").hidden = true;
+    try {
+      chats = await api("/api/rule-chats");
+      renderChats();
+      $("chats-status").textContent = `已加载 ${chats.length} 个聊天`;
+      syncTopicInput("source");
+      syncTopicInput("target");
+    } catch (error) {
+      $("create-error").textContent = error.message;
+      $("create-error").hidden = false;
+      $("chats-status").textContent = "加载失败，可点击刷新重试";
+    } finally {
+      loadingChats = false;
+      $("create-fields").disabled = false;
+      $("submit-create").disabled = !chats.length;
+    }
+  }
+  $("new-rule").addEventListener("click", () => {
+    if (busy || (dirty && !confirm("当前规则有未保存的修改，创建成功后将切换到新规则，是否继续？"))) return;
+    $("create-error").hidden = true;
+    $("create-dialog").showModal();
+    if (!chats.length) loadChats();
+  });
+  $("refresh-chats").addEventListener("click", loadChats);
+  $("chat-search").addEventListener("input", renderChats);
+  for (const endpoint of ["source", "target"])
+    $(`${endpoint}-chat`).addEventListener("change", () => syncTopicInput(endpoint));
+  $("cancel-create").addEventListener("click", () => {
+    if (!creating) $("create-dialog").close();
+  });
+  $("create-dialog").addEventListener("cancel", (event) => {
+    if (creating) event.preventDefault();
+  });
+  $("create-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (creating || loadingChats || busy) return;
+    creating = true;
+    setBusy(true);
+    $("create-fields").disabled = true;
+    $("submit-create").disabled = true;
+    $("cancel-create").disabled = true;
+    $("submit-create").textContent = "正在创建…";
+    $("create-error").hidden = true;
+    try {
+      const result = await api("/api/rules", "POST", {
+        source_chat: $("source-chat").value,
+        target_chat: $("target-chat").value,
+        source_topic_id: Number($("source-topic").value),
+        target_topic_id: Number($("target-topic").value),
+        enable_rule: $("create-enabled").checked,
+        use_bot: $("create-use-bot").value === "true",
+      });
+      routes.push({ id: result.id, source: result.source, target: result.target,
+        enabled: result.draft.enable_rule, use_bot: result.draft.use_bot });
+      $("search").value = "";
+      fillEditor(result);
+      for (const id of ["preview-input", "sender-text", "ad-terms"]) $(id).value = "";
+      $("create-dialog").close();
+      $("create-form").reset();
+      renderChats();
+      syncTopicInput("source");
+      syncTopicInput("target");
+      notify(`规则 #${result.id} 已创建，可继续配置文字替换和黑白名单。`);
+    } catch (error) {
+      $("create-error").textContent = error.message;
+      $("create-error").hidden = false;
+    } finally {
+      creating = false;
+      setBusy(false);
+      $("create-fields").disabled = false;
+      $("submit-create").disabled = false;
+      $("cancel-create").disabled = false;
+      $("submit-create").textContent = "创建规则";
+    }
+  });
   $("reload-rule").addEventListener("click", () => loadRule(current.id));
   for (const id of [
     "enable-rule",

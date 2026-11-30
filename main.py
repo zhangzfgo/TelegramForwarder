@@ -8,12 +8,11 @@ import os
 import asyncio
 import logging
 import uvicorn
-import multiprocessing
 from models.db_operations import DBOperations
 from scheduler.summary_scheduler import SummaryScheduler
 from scheduler.chat_updater import ChatUpdater
 from handlers.bot_handler import send_welcome_message
-from rss.main import app as rss_app
+from rss.main import app as rss_app, serve_web, SharedLoopServer
 from utils.log_config import setup_logging
 
 # 设置Docker日志的默认配置，如果docker-compose.yml中没有配置日志选项将使用这些值
@@ -79,19 +78,12 @@ bot_client = TelegramClient('./sessions/bot', api_id, api_hash, proxy=proxy)
 engine = init_db()
 
 
-def run_rss_server(host: str, port: int):
-    """在新进程中运行 RSS 服务器"""
-    uvicorn.run(
-        rss_app,
-        host=host,
-        port=port
-    )
-
-
 async def start_clients():
     # 初始化 DBOperations
     global db_ops, scheduler, chat_updater
     db_ops = await DBOperations.create()
+    web_server = None
+    web_task = None
 
     try:
         # 启动用户客户端
@@ -126,13 +118,11 @@ async def start_clients():
                 rss_port = int((os.getenv('WEB_PORT') if web_enabled else None) or os.getenv('RSS_PORT', '8000'))
                 logger.info(f"正在启动 Web 服务 (host={rss_host}, port={rss_port})")
                 
-                # 在新进程中启动 RSS 服务
-                rss_process = multiprocessing.Process(
-                    target=run_rss_server,
-                    args=(rss_host, rss_port)
-                )
-                rss_process.start()
-                logger.info("RSS 服务启动成功")
+                # Share the active Telethon client and its event loop with web requests.
+                rss_app.state.user_client = user_client
+                web_server = SharedLoopServer(uvicorn.Config(rss_app, host=rss_host, port=rss_port))
+                web_task = asyncio.create_task(serve_web(web_server))
+                logger.info("Web 服务启动任务已创建")
             except Exception as e:
                 logger.error(f"启动 RSS 服务失败: {str(e)}")
                 logger.exception(e)
@@ -148,6 +138,14 @@ async def start_clients():
             bot_client.run_until_disconnected()
         )
     finally:
+        if web_server is not None:
+            web_server.should_exit = True
+        if web_task is not None:
+            try:
+                await asyncio.wait_for(web_task, timeout=10)
+            except asyncio.TimeoutError:
+                logger.warning('Web 服务关闭超时，已取消任务')
+        rss_app.state.user_client = None
         # 关闭 DBOperations
         if db_ops and hasattr(db_ops, 'close'):
             await db_ops.close()
@@ -157,10 +155,6 @@ async def start_clients():
         # 停止聊天信息更新器
         if chat_updater:
             chat_updater.stop()
-        # 如果 RSS 服务在运行，停止它
-        if 'rss_process' in locals() and rss_process.is_alive():
-            rss_process.terminate()
-            rss_process.join()
 
 
 async def register_bot_commands(bot):

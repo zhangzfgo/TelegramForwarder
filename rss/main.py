@@ -37,6 +37,23 @@ def run_server(host: str = "0.0.0.0", port: int = 8000):
     """运行 RSS 服务器"""
     uvicorn.run(app, host=host, port=port)
 
+
+class SharedLoopServer(uvicorn.Server):
+    def install_signal_handlers(self):
+        # The main program owns process signals and shuts down this task.
+        # Uvicorn's handlers would otherwise stop only the web server.
+        pass
+
+
+async def serve_web(server):
+    """Contain web startup failures so forwarding can keep running."""
+    try:
+        await server.serve()
+    except SystemExit as exc:
+        logger.error('Web 服务启动失败（退出码 %s），转发服务继续运行', exc.code)
+    except Exception:
+        logger.exception('Web 服务异常退出，转发服务继续运行')
+
 # 添加直接运行支持
 if __name__ == "__main__":
     # 只有在直接运行时才设置日志（而不是被导入时）

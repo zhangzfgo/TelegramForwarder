@@ -1,4 +1,5 @@
-"""Administrator-only editing of existing forwarding routes."""
+"""Administrator-only creation and editing of forwarding routes."""
+import asyncio
 import hashlib
 import hmac
 import logging
@@ -8,11 +9,17 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
+from starlette.concurrency import run_in_threadpool
+from telethon import utils as telegram_utils
 
-from models.models import ForwardRule, Keyword, ReplaceRule, get_session
-from utils.rule_editor import EDIT_FIELDS, PreviewDraft, SaveDraft, editor_data, revision
+from enums.enums import AddMode, ForwardMode
+from models.models import Chat, ForwardRule, Keyword, ReplaceRule, get_session
+from utils.rule_editor import CreateRuleDraft, EDIT_FIELDS, PreviewDraft, SaveDraft, editor_data, revision
 from utils.rule_preview import preview_text
+from utils.rule_selection import selected_rule, select_rule
+from utils.topics import creates_route_cycle, validate_topic
 from . import auth
 
 logger = logging.getLogger(__name__)
@@ -76,6 +83,90 @@ def list_rules(user=Depends(require_admin)):
         return [{'id': r.id, 'source': r.source_label, 'target': r.target_label,
                  'enabled': r.enable_rule, 'use_bot': r.use_bot}
                 for r in rule_query(session).order_by(ForwardRule.id)]
+
+
+def telegram_client(request):
+    client = getattr(request.app.state, 'user_client', None)
+    if client is None or not client.is_connected():
+        raise HTTPException(status_code=503, detail='Telegram 用户客户端未连接，请通过主程序启动服务并稍后重试')
+    return client
+
+
+@router.get('/api/rule-chats')
+async def list_rule_chats(request: Request, user=Depends(require_admin)):
+    client = telegram_client(request)
+    try:
+        async with asyncio.timeout(30):
+            return [{'id': str(telegram_utils.get_peer_id(dialog.entity)),
+                     'name': dialog.name or str(dialog.id),
+                     'is_forum': bool(getattr(dialog.entity, 'forum', False))}
+                    async for dialog in client.iter_dialogs()]
+    except Exception as exc:
+        logger.exception('网页读取 Telegram 聊天列表失败')
+        raise HTTPException(status_code=502, detail='读取 Telegram 聊天列表失败，请稍后重试') from exc
+
+
+def insert_rule(draft, source, target, username):
+    with get_session() as session:
+        try:
+            session.execute(text('BEGIN IMMEDIATE'))
+            chats = []
+            for entity in (source, target):
+                chat = session.query(Chat).filter_by(telegram_chat_id=str(entity.id)).first()
+                if chat is None:
+                    chat = Chat(telegram_chat_id=str(entity.id),
+                                name=telegram_utils.get_display_name(entity) or 'Private Chat')
+                    session.add(chat)
+                    session.flush()
+                chats.append(chat)
+            source_chat, target_chat = chats
+            existing = session.query(ForwardRule).all()
+            if any(r.source_chat_id == source_chat.id and r.target_chat_id == target_chat.id
+                   and r.source_topic_id == draft.source_topic_id
+                   and r.target_topic_id == draft.target_topic_id for r in existing):
+                raise HTTPException(status_code=409, detail='已存在相同来源、目标和话题的规则，请选择已有规则编辑')
+            if creates_route_cycle(existing, source_chat.id, draft.source_topic_id,
+                                   target_chat.id, draft.target_topic_id):
+                raise HTTPException(status_code=400, detail='该话题映射会形成转发循环，请调整来源或目标话题')
+            rule = ForwardRule(source_chat=source_chat, target_chat=target_chat,
+                               source_topic_id=draft.source_topic_id,
+                               target_topic_id=draft.target_topic_id,
+                               enable_rule=draft.enable_rule, use_bot=draft.use_bot)
+            # Match /bind: whole-chat self forwarding starts with an empty whitelist.
+            if source_chat.id == target_chat.id and not (draft.source_topic_id or draft.target_topic_id):
+                rule.forward_mode = ForwardMode.WHITELIST
+                rule.add_mode = AddMode.WHITELIST
+            session.add(rule)
+            session.flush()
+            if selected_rule(session, target_chat) is None:
+                select_rule(target_chat, rule)
+            session.commit()
+            result = editor_data(find_rule(session, rule.id))
+            logger.info('网页管理员 %s 创建转发规则 %s', username, rule.id)
+            return result
+        except IntegrityError as exc:
+            session.rollback()
+            raise HTTPException(status_code=409, detail='规则已存在或聊天信息已变化，请刷新后重试') from exc
+        except Exception:
+            session.rollback()
+            raise
+
+
+@router.post('/api/rules', status_code=201)
+async def create_rule(request: Request, draft: CreateRuleDraft, user=Depends(require_admin)):
+    client = telegram_client(request)
+    try:
+        async with asyncio.timeout(30):
+            source = await client.get_entity(int(draft.source_chat))
+            target = await client.get_entity(int(draft.target_chat))
+            await validate_topic(client, source, draft.source_topic_id)
+            await validate_topic(client, target, draft.target_topic_id, destination=True)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=f'无法创建规则：{exc}。请刷新聊天列表并检查话题 ID') from exc
+    except Exception as exc:
+        logger.exception('网页创建规则时校验 Telegram 聊天失败')
+        raise HTTPException(status_code=502, detail='无法校验 Telegram 聊天或话题，请确认账号有访问权限后重试') from exc
+    return await run_in_threadpool(insert_rule, draft, source, target, user.username)
 
 
 @router.get('/api/rules/{rule_id}')

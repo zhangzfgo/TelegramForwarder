@@ -78,6 +78,15 @@ class SaveDraft(RuleDraft):
     revision: str = Field(min_length=64, max_length=64)
 
 
+class CreateRuleDraft(DraftModel):
+    source_chat: str = Field(pattern=r'^-?[1-9][0-9]{0,19}$')
+    target_chat: str = Field(pattern=r'^-?[1-9][0-9]{0,19}$')
+    source_topic_id: int = Field(default=0, strict=True, ge=0, le=2147483647)
+    target_topic_id: int = Field(default=0, strict=True, ge=0, le=2147483647)
+    enable_rule: StrictBool = True
+    use_bot: StrictBool = True
+
+
 class PreviewDraft(RuleDraft):
     message: str = Field(max_length=16000)
     sender_text: str = Field(default='', max_length=1000)

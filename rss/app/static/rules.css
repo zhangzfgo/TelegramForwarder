@@ -145,6 +145,28 @@ label > select {
   justify-content: space-between;
   margin-bottom: 16px;
 }
+#new-rule {
+  margin-bottom: 12px;
+}
+#create-dialog {
+  width: min(560px, calc(100vw - 28px));
+  max-height: calc(100vh - 40px);
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  padding: 24px;
+  color: var(--ink);
+}
+#create-dialog::backdrop {
+  background: #202b3c66;
+}
+#create-fields > input,
+#create-fields > select {
+  margin-bottom: 14px;
+}
+.dialog-actions {
+  justify-content: flex-end;
+}
 h1,
 h2,
 h3,

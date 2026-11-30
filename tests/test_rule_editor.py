@@ -3,12 +3,14 @@ import asyncio
 import re
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
+from telethon.tl import types
+from telethon import utils as telegram_utils
 
 from filters.replace_filter import ReplaceFilter
 from models.db_operations import DBOperations
@@ -73,6 +75,120 @@ class RuleEditorTests(unittest.TestCase):
 
     def save(self, data):
         return self.client.put('/api/rules/7', json={**data['draft'], 'revision':data['revision']}, headers=self.headers)
+
+    def connect_telegram(self):
+        source = types.Channel(id=111, title='来源话题群', photo=types.ChatPhotoEmpty(),
+                               date=None, forum=True, megagroup=True)
+        target = types.Channel(id=222, title='目标话题群', photo=types.ChatPhotoEmpty(),
+                               date=None, forum=True, megagroup=True)
+        fresh = types.Channel(id=333, title='新来源', photo=types.ChatPhotoEmpty(), date=None)
+        entities = {entity.id: entity for entity in (source, target, fresh)}
+
+        async def dialogs():
+            for entity in entities.values():
+                yield SimpleNamespace(entity=entity, name=entity.title, id=entity.id)
+
+        async def get_entity(peer_id):
+            entity_id, _ = telegram_utils.resolve_id(peer_id)
+            if entity_id not in entities:
+                raise ValueError('聊天不存在')
+            return entities[entity_id]
+
+        client = SimpleNamespace(is_connected=lambda: True, iter_dialogs=dialogs,
+                                 get_entity=AsyncMock(side_effect=get_entity))
+        patcher = patch.object(app.state, 'user_client', client, create=True)
+        patcher.start(); self.addCleanup(patcher.stop)
+        return client
+
+    def create(self, **changes):
+        return self.client.post('/api/rules', headers=self.headers, json={
+            'source_chat':'-1000000000111', 'target_chat':'-1000000000222',
+            'source_topic_id':17, 'target_topic_id':30, **changes,
+        })
+
+    def test_create_chats_and_topic_route_preserves_existing_selection_and_is_editable(self):
+        self.login()
+        self.connect_telegram()
+        response = self.client.get('/api/rule-chats')
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()[0], {'id':'-1000000000111', 'name':'来源话题群', 'is_forum':True})
+        with patch.object(rules, 'validate_topic', AsyncMock()) as validate:
+            response = self.create(enable_rule=False, use_bot=False)
+            self.assertEqual(response.status_code, 201, response.text)
+            self.assertEqual(validate.await_count, 2)
+            self.assertEqual(validate.await_args_list[-1].kwargs, {'destination':True})
+        result = response.json()
+        self.assertIn('Topic 17', result['source'])
+        self.assertIn('Topic 30', result['target'])
+        self.assertFalse(result['draft']['enable_rule'])
+        self.assertFalse(result['draft']['use_bot'])
+        self.assertEqual(self.data(result['id']), result)
+        with self.sessions() as session:
+            self.assertEqual(session.query(Chat).count(), 2)
+            self.assertEqual(session.get(Chat, 2).current_rule_id, 5)
+            self.assertEqual(session.query(ForwardRule).count(), 3)
+        draft = {**result['draft'], 'revision':result['revision'], 'use_bot':True,
+                 'is_replace':True, 'replacements':[WEBSITE_RULE.copy()]}
+        saved = self.client.put(f"/api/rules/{result['id']}", headers=self.headers, json=draft)
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(saved.json()['draft']['replacements'][0]['pattern'], WEBSITE_RULE['pattern'])
+
+    def test_create_new_chat_defaults_and_first_selection_match_bind(self):
+        self.login()
+        self.connect_telegram()
+        response = self.create(source_chat='-1000000000333', target_chat='-1000000000333',
+                               source_topic_id=0, target_topic_id=0)
+        self.assertEqual(response.status_code, 201, response.text)
+        data = response.json()
+        self.assertEqual(data['draft']['forward_mode'], 'whitelist')
+        self.assertTrue(data['draft']['enable_rule'])
+        self.assertTrue(data['draft']['use_bot'])
+        with self.sessions() as session:
+            chat = session.query(Chat).filter_by(telegram_chat_id='333').one()
+            self.assertEqual(chat.current_rule_id, data['id'])
+            self.assertEqual(chat.current_add_id, '333')
+            self.assertEqual(chat.name, '新来源')
+
+    def test_create_rejects_duplicate_cycles_invalid_topics_and_payload_without_writes(self):
+        self.login()
+        self.connect_telegram()
+        with patch.object(rules, 'validate_topic', AsyncMock()):
+            self.assertEqual(self.create(source_topic_id=0, target_topic_id=20).status_code, 409)
+            self.assertEqual(self.create(source_chat='-1000000000222', source_topic_id=20,
+                                         target_chat='-1000000000111', target_topic_id=0).status_code, 400)
+            self.assertEqual(self.create(source_chat='-1000000000333', target_chat='-1000000000333',
+                                         source_topic_id=0, target_topic_id=2).status_code, 400)
+        with patch.object(rules, 'validate_topic', AsyncMock(side_effect=ValueError('目标话题已关闭'))):
+            response = self.create()
+            self.assertEqual(response.status_code, 422)
+            self.assertIn('目标话题已关闭', response.json()['detail'])
+        # A non-forum chat must fail real topic validation.
+        self.assertEqual(self.create(source_chat='-1000000000333').status_code, 422)
+        for changes in ({'source_topic_id':-1}, {'target_topic_id':2147483648},
+                        {'target_topic_id':True}, {'source_topic_id':'17'},
+                        {'source_chat':'https://example.com'}, {'enable_rule':'true'},
+                        {'revision':'unexpected'}):
+            self.assertEqual(self.create(**changes).status_code, 422)
+        self.assertEqual(self.create(source_chat='-1000000000999').status_code, 422)
+        with self.sessions() as session:
+            self.assertEqual(session.query(Chat).count(), 2)
+            self.assertEqual(session.query(ForwardRule).count(), 2)
+
+    def test_create_requires_admin_csrf_and_connected_client(self):
+        payload = {'source_chat':'-1000000000111', 'target_chat':'-1000000000222'}
+        self.assertEqual(self.client.get('/api/rule-chats').status_code, 401)
+        self.assertEqual(self.client.post('/api/rules', json=payload).status_code, 401)
+        self.login()
+        self.assertEqual(self.client.post('/api/rules', json=payload).status_code, 403)
+        with patch.object(app.state, 'user_client', None, create=True):
+            self.assertEqual(self.client.get('/api/rule-chats').status_code, 503)
+            self.assertEqual(self.create().status_code, 503)
+        client = self.connect_telegram()
+        client.is_connected = lambda: False
+        self.assertEqual(self.create().status_code, 503)
+        with patch.dict('os.environ', {'WEB_ADMIN_USERNAME':'another-owner'}):
+            self.assertEqual(self.client.get('/api/rule-chats').status_code, 403)
+            self.assertEqual(self.create().status_code, 403)
 
     def test_auth_admin_scope_csrf_and_closed_registration(self):
         self.assertEqual(self.client.get('/rules').headers['location'], '/login')

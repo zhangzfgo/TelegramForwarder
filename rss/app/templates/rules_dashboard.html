@@ -16,13 +16,14 @@
     <div class="workspace">
         <aside class="sidebar">
             <div class="sidebar-heading"><h1>转发规则 <span id="rule-count" class="count">—</span></h1><button id="refresh" class="icon-button" aria-label="刷新规则列表" title="刷新规则列表">↻</button></div>
+            <button id="new-rule" class="button primary full" type="button">＋ 新增规则</button>
             <label class="sr-only" for="search">搜索来源、目标或规则编号</label>
             <input id="search" type="search" placeholder="搜索来源、目标或编号…">
             <div id="rule-list" class="rule-list" aria-label="选择转发规则"><p class="muted">正在加载规则…</p></div>
             <p class="sidebar-note">直接选择要编辑的规则。保存只作用于当前规则，无需在群里切换。</p>
         </aside>
         <main id="main">
-            <div id="empty" class="empty-state"><span class="empty-icon" aria-hidden="true">↗</span><h2>选择一条转发规则</h2><p>在左侧选择来源，开始清理广告和调整消息内容。</p></div>
+            <div id="empty" class="empty-state"><span class="empty-icon" aria-hidden="true">↗</span><h2>选择或新增转发规则</h2><p>在左侧选择已有规则，或点击“新增规则”绑定来源与目标。</p></div>
             <div id="editor" hidden>
                 <div class="editor-heading"><div><div class="eyebrow" id="rule-label"></div><h2 id="source-title"></h2><p id="target-title" class="muted"></p></div><span id="save-state" class="pill">已保存</span></div>
                 <div id="notices" aria-live="polite"></div>
@@ -81,6 +82,26 @@
             </div>
         </main>
     </div>
+    <dialog id="create-dialog" aria-labelledby="create-heading">
+        <form id="create-form">
+            <h2 id="create-heading">新增转发规则</h2>
+            <p class="hint">选择 Telegram 用户账号已加入的聊天。创建后可继续配置广告清理、官网尾注和黑白名单。</p>
+            <fieldset id="create-fields">
+                <div class="inline-actions"><button id="refresh-chats" class="button secondary" type="button">刷新聊天列表</button><span id="chats-status" class="hint" role="status"></span></div>
+                <label for="chat-search">筛选聊天</label><input id="chat-search" type="search" placeholder="输入聊天名称或 ID…">
+                <label for="source-chat">来源聊天</label><select id="source-chat" required><option value="">请先加载聊天列表</option></select>
+                <label for="source-topic">来源话题 ID</label><input id="source-topic" type="number" min="0" max="2147483647" step="1" value="0" required>
+                <label for="target-chat">目标聊天</label><select id="target-chat" required><option value="">请先加载聊天列表</option></select>
+                <label for="target-topic">目标话题 ID</label><input id="target-topic" type="number" min="0" max="2147483647" step="1" value="0" required>
+                <p class="hint">来源 0 表示全部话题，目标 0 表示默认位置，1 表示 General。其他话题 ID 可在对应话题发送 /topic 查看。目标话题必须已存在且处于打开状态。</p>
+                <label>发送方式<select id="create-use-bot"><option value="true">机器人发送 · 可处理文字</option><option value="false">用户原生转发 · 保留原文</option></select></label>
+                <label class="checkbox-label"><input id="create-enabled" type="checkbox" checked>创建后启用</label>
+                <p class="hint">账号须能访问来源与目标，机器人发送时还需在目标具备发送权限。同一聊天整群转发默认使用白名单，添加关键词后才会放行消息。</p>
+            </fieldset>
+            <p id="create-error" class="notice error" role="alert" hidden></p>
+            <div class="inline-actions dialog-actions"><button id="cancel-create" class="button secondary" type="button">取消</button><button id="submit-create" class="button primary" type="submit">创建规则</button></div>
+        </form>
+    </dialog>
     <div id="toast" role="status" aria-live="polite" hidden></div>
 </body>
 </html>
