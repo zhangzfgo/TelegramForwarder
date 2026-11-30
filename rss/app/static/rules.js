@@ -61,9 +61,7 @@
     dirty = true;
     generation++;
     $("save-state").textContent = "未保存";
-    $("save-state").className = "pill dirty";
-    $("save-caption").textContent =
-      `保存只修改规则 #${current.id}，后续新消息生效。`;
+    $("save-state").className = "dirty";
     if (!$("preview-result").hidden)
       $("preview-scope").textContent = "配置已修改，请重新预览。";
     updateWarnings();
@@ -99,19 +97,16 @@
       !keywords.some((item) => item.is_blacklist && item.keyword.trim());
     $("keyword-warning").hidden = !(missingWhite || missingBlack);
     $("keyword-warning").textContent = missingWhite
-      ? "当前模式要求匹配白名单，但白名单为空：所有消息都会被拦截。"
-      : "黑名单已反转为第二重白名单，但列表为空：所有消息都会被拦截。";
-    $("mode-note").textContent =
-      $("use-bot").value === "true"
-        ? "机器人需在目标聊天中具备发送权限。当前页面不修改来源、目标或话题。"
-        : "用户原生转发不会执行文字替换或追加官网，需切换为机器人发送才能清理广告。";
+      ? "白名单为空，所有消息将被拦截。"
+      : "反转后的黑名单为空，所有消息将被拦截。";
+    $("mode-note").hidden = $("use-bot").value === "true";
+    $("mode-note").textContent = "原生转发保留原文，文字替换与官网尾注不生效。";
   }
   function renderRoutes() {
     const query = $("search").value.toLowerCase().trim();
     const visible = routes.filter((item) =>
       `${item.id} ${item.source} ${item.target}`.toLowerCase().includes(query),
     );
-    $("rule-count").textContent = routes.length;
     $("rule-list").replaceChildren();
     for (const item of visible) {
       const button = node(
@@ -122,13 +117,15 @@
       button.type = "button";
       button.disabled = busy;
       button.setAttribute("aria-pressed", String(current?.id === item.id));
-      const meta = node("span", undefined, "route-meta");
-      meta.append(
-        node("span", "", `dot${item.enabled ? "" : " off"}`),
-        node("span", `#${item.id} · ${item.enabled ? "已启用" : "已停用"}`),
+      button.setAttribute(
+        "aria-label",
+        `${item.source} → ${item.target}，规则 #${item.id}，${item.enabled ? "已启用" : "已停用"}`,
       );
+      button.title = `#${item.id} · ${item.enabled ? "已启用" : "已停用"}`;
+      const status = node("span", "", `dot${item.enabled ? "" : " off"}`);
+      status.setAttribute("aria-hidden", "true");
       button.append(
-        meta,
+        status,
         node("span", item.source, "route-source"),
         node("span", `→ ${item.target}`, "route-target"),
       );
@@ -137,13 +134,7 @@
     }
     if (!visible.length)
       $("rule-list").append(
-        node(
-          "p",
-          routes.length
-            ? "没有匹配的规则"
-            : "还没有转发规则，点击“新增规则”绑定来源与目标。",
-          "hint",
-        ),
+        node("p", routes.length ? "没有匹配的规则" : "暂无规则", "hint"),
       );
   }
   function action(label, title, handler, danger = false) {
@@ -205,19 +196,9 @@
         row.append(caption, input);
       }
       if (item.pattern === ".*")
-        row.append(
-          node(
-            "p",
-            "全文替换会跳过后续替换规则，包括排在后面的官网替换。",
-            "notice warning",
-          ),
-        );
+        row.append(node("p", "全文替换会跳过后续规则。", "notice warning"));
       $("replacements").append(row);
     });
-    if (!replacements.length)
-      $("replacements").append(
-        node("p", "还没有文字替换规则，可以在上方添加广告清理规则。", "hint"),
-      );
   }
   function moveReplacement(index, direction) {
     const next = index + direction;
@@ -253,6 +234,7 @@
       const regex = node("input");
       regex.type = "checkbox";
       regex.checked = item.is_regex;
+      regex.setAttribute("aria-label", `关键词 ${index + 1} 使用正则`);
       regex.addEventListener("change", () => {
         item.is_regex = regex.checked;
         changed();
@@ -275,10 +257,6 @@
       );
       $("keywords").append(row);
     });
-    if (!keywords.length)
-      $("keywords").append(
-        node("p", "暂无关键词。仅黑名单模式下，空列表会放行消息。", "hint"),
-      );
   }
   function fillEditor(data) {
     current = data;
@@ -297,9 +275,14 @@
     const websiteRules = replacements.filter(isWebsiteRule);
     $("footer-url").value =
       websiteRules.length === 1 ? websiteUrl(websiteRules[0]) : "";
-    $("rule-label").textContent = `正在编辑规则 #${data.id}`;
     $("source-title").textContent = data.source;
-    $("target-title").textContent = `转发至 ${data.target}`;
+    $("source-title").title = `规则 #${data.id}`;
+    $("target-title").textContent = `→ ${data.target}`;
+    $("rule-notices").hidden = data.notices.length === 0;
+    $("rule-notices").open = false;
+    $("preview-options").open = data.notices.some((text) =>
+      text.includes("发送者信息过滤"),
+    );
     $("notices").replaceChildren(
       ...data.notices.map((text) => node("div", text, "notice")),
     );
@@ -308,9 +291,7 @@
     dirty = false;
     generation++;
     $("save-state").textContent = "已保存";
-    $("save-state").className = "pill";
-    $("save-caption").textContent =
-      `保存只修改规则 #${data.id}，后续新消息生效。`;
+    $("save-state").className = "";
     $("preview-result").hidden = true;
     renderReplacements();
     renderKeywords();
@@ -353,16 +334,23 @@
   }
   $("search").addEventListener("input", renderRoutes);
   $("refresh").addEventListener("click", loadRoutes);
-  let chats = [], creating = false, loadingChats = false;
+  let chats = [],
+    creating = false,
+    loadingChats = false;
   function renderChats() {
     const query = $("chat-search").value.toLowerCase().trim();
     for (const id of ["source-chat", "target-chat"]) {
-      const select = $(id), selected = select.value;
+      const select = $(id),
+        selected = select.value;
       select.replaceChildren(new Option("请选择聊天", ""));
       for (const chat of chats) {
         // Keep an already selected endpoint visible while filtering the other.
-        if (chat.id !== selected && !`${chat.name} ${chat.id}`.toLowerCase().includes(query)) continue;
-        select.append(new Option(`${chat.name}${chat.is_forum ? " · 话题群" : ""} (${chat.id})`, chat.id));
+        if (
+          chat.id !== selected &&
+          !`${chat.name} ${chat.id}`.toLowerCase().includes(query)
+        )
+          continue;
+        select.append(new Option(`${chat.name} (${chat.id})`, chat.id));
       }
       select.value = selected;
     }
@@ -370,8 +358,14 @@
   function syncTopicInput(endpoint) {
     const chat = chats.find((item) => item.id === $(`${endpoint}-chat`).value);
     const input = $(`${endpoint}-topic`);
+    const mode = $(`${endpoint}-topic-mode`);
+    $(`${endpoint}-topic-fields`).hidden = !chat?.is_forum;
     input.disabled = !chat?.is_forum;
-    if (input.disabled) input.value = "0";
+    mode.disabled = input.disabled;
+    if (input.disabled) mode.value = "0";
+    input.hidden = mode.value !== "custom";
+    if (mode.value !== "custom") input.value = mode.value;
+    input.min = mode.value === "custom" ? "2" : "0";
   }
   async function loadChats() {
     if (loadingChats || creating) return;
@@ -383,7 +377,7 @@
     try {
       chats = await api("/api/rule-chats");
       renderChats();
-      $("chats-status").textContent = `已加载 ${chats.length} 个聊天`;
+      $("chats-status").textContent = chats.length ? "" : "暂无聊天";
       syncTopicInput("source");
       syncTopicInput("target");
     } catch (error) {
@@ -397,15 +391,31 @@
     }
   }
   $("new-rule").addEventListener("click", () => {
-    if (busy || (dirty && !confirm("当前规则有未保存的修改，创建成功后将切换到新规则，是否继续？"))) return;
+    if (
+      busy ||
+      (dirty &&
+        !confirm(
+          "当前规则有未保存的修改，创建成功后将切换到新规则，是否继续？",
+        ))
+    )
+      return;
     $("create-error").hidden = true;
     $("create-dialog").showModal();
     if (!chats.length) loadChats();
   });
+  $("empty-create").addEventListener("click", () => $("new-rule").click());
   $("refresh-chats").addEventListener("click", loadChats);
   $("chat-search").addEventListener("input", renderChats);
-  for (const endpoint of ["source", "target"])
-    $(`${endpoint}-chat`).addEventListener("change", () => syncTopicInput(endpoint));
+  for (const endpoint of ["source", "target"]) {
+    $(`${endpoint}-chat`).addEventListener("change", () =>
+      syncTopicInput(endpoint),
+    );
+    $(`${endpoint}-topic-mode`).addEventListener("change", () => {
+      if ($(`${endpoint}-topic-mode`).value === "custom")
+        $(`${endpoint}-topic`).value = "";
+      syncTopicInput(endpoint);
+    });
+  }
   $("cancel-create").addEventListener("click", () => {
     if (!creating) $("create-dialog").close();
   });
@@ -431,17 +441,23 @@
         enable_rule: $("create-enabled").checked,
         use_bot: $("create-use-bot").value === "true",
       });
-      routes.push({ id: result.id, source: result.source, target: result.target,
-        enabled: result.draft.enable_rule, use_bot: result.draft.use_bot });
+      routes.push({
+        id: result.id,
+        source: result.source,
+        target: result.target,
+        enabled: result.draft.enable_rule,
+        use_bot: result.draft.use_bot,
+      });
       $("search").value = "";
       fillEditor(result);
-      for (const id of ["preview-input", "sender-text", "ad-terms"]) $(id).value = "";
+      for (const id of ["preview-input", "sender-text", "ad-terms"])
+        $(id).value = "";
       $("create-dialog").close();
       $("create-form").reset();
       renderChats();
       syncTopicInput("source");
       syncTopicInput("target");
-      notify(`规则 #${result.id} 已创建，可继续配置文字替换和黑白名单。`);
+      notify("规则已创建");
     } catch (error) {
       $("create-error").textContent = error.message;
       $("create-error").hidden = false;
@@ -451,7 +467,7 @@
       $("create-fields").disabled = false;
       $("submit-create").disabled = false;
       $("cancel-create").disabled = false;
-      $("submit-create").textContent = "创建规则";
+      $("submit-create").textContent = "创建";
     }
   });
   $("reload-rule").addEventListener("click", () => loadRule(current.id));
@@ -501,7 +517,7 @@
     $("is-replace").checked = true;
     renderReplacements();
     changed();
-    notify("官网替换已放到列表末尾，请预览后保存。全文替换会跳过后续规则。");
+    notify("尾注已添加到末尾，保存后生效");
   });
   $("add-replacement").addEventListener("click", () => {
     replacements.push({ id: null, pattern: "", content: "" });
@@ -547,7 +563,7 @@
     $("ad-terms").value = "";
     renderReplacements();
     changed();
-    notify("已加入清理规则，请预览并保存。");
+    notify("清理规则已添加，保存后生效");
   });
   $("save-rule").addEventListener("click", async () => {
     if (!current || busy) return;
@@ -563,7 +579,7 @@
         route.use_bot = result.draft.use_bot;
       }
       fillEditor(result);
-      notify(`规则 #${result.id} 已保存，后续新消息生效。`);
+      notify("已保存");
     } catch (error) {
       notify(error.message, true);
     } finally {
@@ -590,9 +606,7 @@
       $("preview-status").textContent = result.allowed
         ? `✓ ${result.reason}`
         : `⏸ ${result.reason}`;
-      $("preview-scope").textContent = dirty
-        ? "以下是未保存配置的文本处理结果。"
-        : "以下是当前配置的文本处理结果。";
+      $("preview-scope").textContent = dirty ? "使用未保存的配置" : "";
       $("preview-output").textContent = result.allowed
         ? result.text || "（处理后文字为空）"
         : "这条消息不会进入文字替换阶段。";
@@ -608,11 +622,12 @@
         ...result.notices.map((text) => node("p", text, "hint")),
         ...result.errors.map((text) => node("p", text, "notice error")),
       );
+      $("preview-result").querySelector("details").open = result.errors.length > 0;
     } catch (error) {
       notify(error.message, true);
     } finally {
       $("run-preview").disabled = false;
-      $("run-preview").textContent = "预览处理结果";
+      $("run-preview").textContent = "预览";
     }
   });
   for (const id of ["preview-input", "sender-text"])
