@@ -122,6 +122,8 @@ class RuleEditorTests(unittest.TestCase):
         self.assertIn('Topic 30', result['target'])
         self.assertFalse(result['draft']['enable_rule'])
         self.assertFalse(result['draft']['use_bot'])
+        self.assertFalse(result['draft']['enable_delay'])
+        self.assertEqual(result['draft']['delay_seconds'], 1)
         self.assertEqual(self.data(result['id']), result)
         with self.sessions() as session:
             self.assertEqual(session.query(Chat).count(), 2)
@@ -143,6 +145,8 @@ class RuleEditorTests(unittest.TestCase):
         self.assertEqual(data['draft']['forward_mode'], 'whitelist')
         self.assertTrue(data['draft']['enable_rule'])
         self.assertTrue(data['draft']['use_bot'])
+        self.assertFalse(data['draft']['enable_delay'])
+        self.assertEqual(data['draft']['delay_seconds'], 1)
         with self.sessions() as session:
             chat = session.query(Chat).filter_by(telegram_chat_id='333').one()
             self.assertEqual(chat.current_rule_id, data['id'])
@@ -241,6 +245,75 @@ class RuleEditorTests(unittest.TestCase):
             response = self.save(data)
             self.assertEqual(response.status_code, status, response.text)
         self.assertEqual(len(self.data()['draft']['replacements']), 2)
+
+    def test_delay_settings_round_trip_and_only_update_current_rule(self):
+        self.login()
+        data = self.data()
+        self.assertFalse(data['draft']['enable_delay'])
+        self.assertEqual(data['draft']['delay_seconds'], 1)
+        data['draft'].update(enable_delay=True, delay_seconds=37)
+        response = self.save(data)
+        self.assertEqual(response.status_code, 200, response.text)
+        data = self.data()
+        self.assertTrue(data['draft']['enable_delay'])
+        self.assertEqual(data['draft']['delay_seconds'], 37)
+        with self.sessions() as session:
+            self.assertTrue(session.get(ForwardRule, 7).enable_delay)
+            self.assertEqual(session.get(ForwardRule, 7).delay_seconds, 37)
+            self.assertFalse(session.get(ForwardRule, 5).enable_delay)
+            self.assertEqual(session.get(ForwardRule, 5).delay_seconds, 1)
+        data['draft']['enable_delay'] = False
+        response = self.save(data)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertFalse(response.json()['draft']['enable_delay'])
+        self.assertEqual(response.json()['draft']['delay_seconds'], 37)
+        data = self.data()
+        data['draft'].update(enable_delay=True, delay_seconds=0)
+        response = self.save(data)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()['draft']['delay_seconds'], 0)
+
+    def test_rejects_invalid_delay_settings_without_saving(self):
+        self.login()
+        original = self.data()
+        for field, value in [('delay_seconds', -1), ('delay_seconds', 1.5),
+                             ('delay_seconds', '5'), ('delay_seconds', True),
+                             ('delay_seconds', None), ('delay_seconds', 2147483648),
+                             ('enable_delay', 'true')]:
+            with self.subTest(field=field, value=value):
+                data = self.data()
+                data['draft'][field] = value
+                self.assertEqual(self.save(data).status_code, 422)
+        self.assertEqual(self.data(), original)
+
+    def test_concurrent_bot_delay_changes_require_reload(self):
+        self.login()
+        for field, value in [('enable_delay', True), ('delay_seconds', 19)]:
+            with self.subTest(field=field):
+                data = self.data()
+                with self.sessions() as session:
+                    setattr(session.get(ForwardRule, 7), field, value)
+                    session.commit()
+                self.assertEqual(self.save(data).status_code, 409)
+                self.assertEqual(self.data()['draft'][field], value)
+
+    def test_website_without_http_prefix_can_be_previewed_saved_and_reloaded(self):
+        self.login()
+        for website in ['tradok.cc', 'www.tradok.cc/about', 't.me/example', '官网.example/中文']:
+            with self.subTest(website=website):
+                data = self.data()
+                footer = {'pattern': r'\s{0}\Z', 'content': rf'\n\n官网：{website}'}
+                data['draft']['replacements'] = [footer]
+                response = self.client.post('/api/rules/7/preview',
+                                            json={**data['draft'], 'message':'正文'},
+                                            headers=self.headers)
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()['text'], f'正文\n\n官网：{website}')
+                response = self.save(data)
+                self.assertEqual(response.status_code, 200, response.text)
+                saved = self.data()['draft']['replacements'][0]
+                self.assertEqual(saved['pattern'], footer['pattern'])
+                self.assertEqual(saved['content'], footer['content'])
 
     def test_existing_website_replacement_is_preserved_on_read_and_save(self):
         self.login()

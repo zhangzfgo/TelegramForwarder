@@ -74,6 +74,8 @@
       is_replace: $("is-replace").checked,
       enable_reverse_blacklist: $("reverse-blacklist").checked,
       enable_reverse_whitelist: $("reverse-whitelist").checked,
+      enable_delay: $("enable-delay").checked,
+      delay_seconds: $("delay-seconds").valueAsNumber,
       replacements: replacements.map((item) => ({ ...item })),
       keywords: keywords.map((item) => ({ ...item })),
     };
@@ -268,10 +270,12 @@
       ["is-replace", "is_replace"],
       ["reverse-blacklist", "enable_reverse_blacklist"],
       ["reverse-whitelist", "enable_reverse_whitelist"],
+      ["enable-delay", "enable_delay"],
     ])
       $(id).checked = d[key];
     $("use-bot").value = String(d.use_bot);
     $("forward-mode").value = d.forward_mode;
+    $("delay-seconds").value = d.delay_seconds;
     const websiteRules = replacements.filter(isWebsiteRule);
     $("footer-url").value =
       websiteRules.length === 1 ? websiteUrl(websiteRules[0]) : "";
@@ -478,13 +482,15 @@
     "is-replace",
     "reverse-blacklist",
     "reverse-whitelist",
+    "enable-delay",
+    "delay-seconds",
   ])
     $(id).addEventListener("input", changed);
   function websiteUrl(item) {
     if (!["\\s{0}\\Z", "\\Z"].includes(item.pattern)) return null;
     const match = item.content
       .replace(/\\n/g, "\n")
-      .match(/^\n\n官网：(https?:\/\/\S+)$/);
+      .match(/^\n\n官网：([^\r\n]+)$/);
     return match ? match[1] : null;
   }
   function isWebsiteRule(item) {
@@ -492,18 +498,7 @@
   }
   $("apply-footer").addEventListener("click", () => {
     const value = $("footer-url").value.trim();
-    try {
-      const url = new URL(value);
-      if (
-        !["http:", "https:"].includes(url.protocol) ||
-        url.username ||
-        url.password ||
-        /\s/.test(value)
-      )
-        throw new Error();
-    } catch {
-      return notify("请填写完整的 http:// 或 https:// 官网地址。", true);
-    }
+    if (!value) return notify("请填写官网地址。", true);
     const existing = replacements.filter(isWebsiteRule);
     if (existing.length > 1)
       return notify(
@@ -567,6 +562,7 @@
   });
   $("save-rule").addEventListener("click", async () => {
     if (!current || busy) return;
+    if (!$("delay-seconds").reportValidity()) return;
     setBusy(true);
     try {
       const result = await api(`/api/rules/${current.id}`, "PUT", {
@@ -588,6 +584,7 @@
   });
   $("run-preview").addEventListener("click", async () => {
     if (!current || busy) return;
+    if (!$("delay-seconds").reportValidity()) return;
     if (!$("preview-input").value)
       return notify("请先粘贴一条原始消息。", true);
     const version = generation,

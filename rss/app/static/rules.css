@@ -134,6 +134,10 @@ main {
   grid-template-columns: 1fr 1fr;
   gap: 18px;
 }
+.delay-settings {
+  align-items: center;
+  margin-top: 18px;
+}
 .inline-actions {
   display: flex;
   align-items: center;

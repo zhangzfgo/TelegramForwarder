@@ -150,8 +150,8 @@ RULE_SETTINGS = {
     },
     'delay_seconds': {
         'values': {
-            None: 5,
-            '': 5
+            None: 1,
+            '': 1
         },
         'toggle_action': 'set_delay_time',
         'toggle_func': None
@@ -584,7 +584,7 @@ async def create_buttons(rule):
                     f"toggle_enable_delay:{rule.id}"
                 ),
                 Button.inline(
-                    f"⌛ 延迟秒数: {rule.delay_seconds or 5}秒",
+                    f"⌛ 延迟秒数: {rule.delay_seconds if rule.delay_seconds is not None else 1}秒",
                     f"set_delay_time:{rule.id}"
                 )
             ])

@@ -100,6 +100,26 @@
                       </select></label
                     >
                   </div>
+                  <div class="form-grid delay-settings">
+                    <label class="checkbox-label"
+                      ><input id="enable-delay" type="checkbox" />启用转发延迟</label
+                    >
+                    <div>
+                      <label for="delay-seconds">延迟秒数</label>
+                      <input
+                        id="delay-seconds"
+                        type="number"
+                        min="0"
+                        max="2147483647"
+                        step="1"
+                        required
+                        aria-describedby="delay-hint"
+                      />
+                    </div>
+                  </div>
+                  <p id="delay-hint" class="hint">
+                    开启后等待指定秒数，再读取消息最新内容并转发。设为 0 则不等待。
+                  </p>
                   <p id="mode-note" class="notice warning" hidden></p>
                 </section>
                 <section
@@ -153,8 +173,8 @@
                       <div class="inline-actions">
                         <input
                           id="footer-url"
-                          type="url"
-                          placeholder="https://example.com"
+                          type="text"
+                          placeholder="example.com（无需 http 前缀）"
                           autocomplete="url"
                         /><button
                           id="apply-footer"

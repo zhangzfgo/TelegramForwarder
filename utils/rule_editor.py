@@ -52,6 +52,8 @@ class RuleDraft(DraftModel):
     is_replace: StrictBool
     enable_reverse_blacklist: StrictBool
     enable_reverse_whitelist: StrictBool
+    enable_delay: StrictBool = False
+    delay_seconds: int = Field(default=1, strict=True, ge=0, le=2147483647)
     replacements: list[ReplacementDraft] = Field(default_factory=list, max_length=200)
     keywords: list[KeywordDraft] = Field(default_factory=list, max_length=500)
 
@@ -93,13 +95,15 @@ class PreviewDraft(RuleDraft):
 
 
 EDIT_FIELDS = ('enable_rule', 'use_bot', 'forward_mode', 'is_replace',
-               'enable_reverse_blacklist', 'enable_reverse_whitelist')
+               'enable_reverse_blacklist', 'enable_reverse_whitelist',
+               'enable_delay', 'delay_seconds')
 
 
 def snapshot(rule):
     data = {name: bool(getattr(rule, name)) for name in EDIT_FIELDS
-            if name != 'forward_mode'}
+            if name not in ('forward_mode', 'delay_seconds')}
     data['forward_mode'] = rule.forward_mode.value
+    data['delay_seconds'] = rule.delay_seconds if rule.delay_seconds is not None else 1
     data['replacements'] = [{'id': r.id, 'pattern': r.pattern, 'content': r.content or ''}
                             for r in rule.replace_rules]
     data['keywords'] = [{'id': k.id, 'keyword': k.keyword or '', 'is_regex': bool(k.is_regex),
