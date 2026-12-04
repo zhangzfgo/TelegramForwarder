@@ -191,6 +191,8 @@ def save_rule(rule_id: int, draft: SaveDraft, user=Depends(require_admin)):
             if any(k.id is not None and k.id not in old_keywords for k in draft.keywords):
                 raise HTTPException(status_code=400, detail='关键词不属于当前转发规则')
             for field in EDIT_FIELDS:
+                if field == 'webhook_token' and draft.webhook_token is None:
+                    continue
                 setattr(rule, field, getattr(draft, field))
             # Reinsert retained IDs first to support swapping unique patterns safely.
             for item in list(rule.replace_rules) + list(rule.keywords):

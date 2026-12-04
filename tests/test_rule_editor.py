@@ -297,6 +297,107 @@ class RuleEditorTests(unittest.TestCase):
                 self.assertEqual(self.save(data).status_code, 409)
                 self.assertEqual(self.data()['draft'][field], value)
 
+    def test_webhook_settings_round_trip_without_changing_telegram_or_other_rules(self):
+        self.login()
+        original = self.data()
+        data = self.data()
+        self.assertTrue(data['draft']['enable_telegram'])
+        self.assertFalse(data['draft']['enable_webhook'])
+        self.assertEqual(data['draft']['webhook_url'], '')
+        self.assertEqual(data['draft']['webhook_timeout'], 10)
+        data['draft'].update(enable_webhook=True,
+                             webhook_url=' https://example.com/hook?token=opaque ',
+                             webhook_timeout=25)
+        response = self.save(data)
+        self.assertEqual(response.status_code, 200, response.text)
+        saved = response.json()
+        self.assertTrue(saved['draft']['enable_telegram'])
+        self.assertTrue(saved['draft']['enable_webhook'])
+        self.assertEqual(saved['draft']['webhook_url'], 'https://example.com/hook?token=opaque')
+        self.assertEqual(saved['draft']['webhook_timeout'], 25)
+        for key in ('use_bot', 'forward_mode', 'is_replace', 'replacements', 'keywords'):
+            self.assertEqual(saved['draft'][key], original['draft'][key])
+        data = self.data()
+        data['draft']['enable_telegram'] = False
+        self.assertEqual(self.save(data).status_code, 200)
+        with self.sessions() as session:
+            rule = session.get(ForwardRule, 7)
+            other = session.get(ForwardRule, 5)
+            self.assertFalse(rule.enable_telegram)
+            self.assertTrue(rule.enable_webhook)
+            self.assertFalse(other.enable_webhook)
+            self.assertTrue(other.enable_telegram)
+            self.assertEqual(other.webhook_url, '')
+        data = self.data()
+        data['draft']['enable_webhook'] = False
+        self.assertEqual(self.save(data).status_code, 200)
+        self.assertEqual(self.data()['draft']['webhook_url'], 'https://example.com/hook?token=opaque')
+
+    def test_invalid_webhook_settings_are_rejected_without_saving(self):
+        self.login()
+        original = self.data()
+        for changes in (
+            {'enable_webhook': True}, {'enable_webhook': 'true'}, {'enable_telegram': 0},
+            {'webhook_url': 'jsons://example.com/hook'}, {'webhook_url': '/relative'},
+            {'webhook_url': 'https://'}, {'webhook_url': 'https://example.com:99999'},
+            {'webhook_url': 'https://user:secret@example.com'},
+            {'webhook_url': 'https://example.com/#fragment'},
+            {'webhook_url': 'https://example.com/\nheader'},
+            {'webhook_timeout': 0}, {'webhook_timeout': 61}, {'webhook_timeout': True},
+            {'webhook_timeout': '10'}, {'webhook_timeout': 1.5},
+        ):
+            with self.subTest(changes=changes):
+                data = self.data()
+                data['draft'].update(changes)
+                self.assertEqual(self.save(data).status_code, 422)
+        self.assertEqual(self.data(), original)
+
+    def test_webhook_concurrent_changes_require_reload(self):
+        self.login()
+        data = self.data()
+        with self.sessions() as session:
+            session.get(ForwardRule, 7).webhook_url = 'https://example.com/changed'
+            session.commit()
+        self.assertEqual(self.save(data).status_code, 409)
+
+    def test_webhook_token_can_be_set_preserved_rotated_and_cleared_without_readback(self):
+        self.login()
+        data = self.data()
+        self.assertFalse(data['has_webhook_token'])
+        self.assertIsNone(data['draft']['webhook_token'])
+        for token in ('receiver-secret.abc_123', None, 'rotated-secret'):
+            data['draft']['webhook_token'] = token
+            response = self.save(data)
+            self.assertEqual(response.status_code, 200, response.text)
+            data = self.data()
+            self.assertTrue(data['has_webhook_token'])
+            self.assertIsNone(data['draft']['webhook_token'])
+            self.assertNotIn(token or 'receiver-secret.abc_123', response.text)
+            with self.sessions() as session:
+                expected = 'rotated-secret' if token == 'rotated-secret' else 'receiver-secret.abc_123'
+                self.assertEqual(session.get(ForwardRule, 7).webhook_token, expected)
+                self.assertEqual(session.get(ForwardRule, 5).webhook_token, '')
+        # Concurrent secret rotation invalidates stale drafts too.
+        with self.sessions() as session:
+            session.get(ForwardRule, 7).webhook_token = 'changed-elsewhere'
+            session.commit()
+        self.assertEqual(self.save(data).status_code, 409)
+        data = self.data()
+        data['draft']['webhook_token'] = ''
+        self.assertEqual(self.save(data).status_code, 200)
+        self.assertFalse(self.data()['has_webhook_token'])
+        with self.sessions() as session:
+            self.assertEqual(session.get(ForwardRule, 7).webhook_token, '')
+
+    def test_webhook_token_rejects_header_injection_and_bearer_prefix(self):
+        self.login()
+        original = self.data()
+        for token in ('abc\r\nX-Header: injected', 'Bearer abc', 'has space', '密钥', 'x' * 4097):
+            data = self.data()
+            data['draft']['webhook_token'] = token
+            self.assertEqual(self.save(data).status_code, 422)
+        self.assertEqual(self.data(), original)
+
     def test_website_without_http_prefix_can_be_previewed_saved_and_reloaded(self):
         self.login()
         for website in ['tradok.cc', 'www.tradok.cc/about', 't.me/example', '官网.example/中文']:
@@ -368,6 +469,29 @@ class RuleEditorTests(unittest.TestCase):
 
 
 class TextProcessingTests(unittest.TestCase):
+    def test_webhook_migration_preserves_old_routes_and_can_run_twice(self):
+        engine = create_engine('sqlite://')
+        self.addCleanup(engine.dispose)
+        Base.metadata.create_all(engine)
+        with sessionmaker(engine)() as session:
+            session.add_all([Chat(id=1, telegram_chat_id='1'), Chat(id=2, telegram_chat_id='2')])
+            session.add(ForwardRule(id=7, source_chat_id=1, target_chat_id=2, use_bot=False))
+            session.commit()
+        with engine.begin() as connection:
+            for field in ('enable_telegram', 'enable_webhook', 'webhook_url', 'webhook_timeout', 'webhook_token'):
+                connection.execute(text(f'ALTER TABLE forward_rules DROP COLUMN {field}'))
+        migrate_db(engine)
+        migrate_db(engine)
+        with sessionmaker(engine)() as session:
+            rule = session.get(ForwardRule, 7)
+            self.assertTrue(rule.enable_telegram)
+            self.assertFalse(rule.enable_webhook)
+            self.assertEqual(rule.webhook_url, '')
+            self.assertEqual(rule.webhook_timeout, 10)
+            self.assertEqual(rule.webhook_token, '')
+            self.assertFalse(rule.use_bot)
+            self.assertEqual((rule.source_chat_id, rule.target_chat_id), (1, 2))
+
     def test_preview_timeout_and_recovery(self):
         draft = PreviewDraft(enable_rule=True,use_bot=True,forward_mode='blacklist',is_replace=True,
                              enable_reverse_blacklist=False,enable_reverse_whitelist=False,

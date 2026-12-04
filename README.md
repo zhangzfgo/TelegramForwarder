@@ -440,6 +440,50 @@ AI处理提示词中可以使用以下格式：
     ntfy://ntfy.sh/my_topic
     ```
 
+### 网页端轻量 Webhook（媒体占位符）
+
+在网页 `/rules` 中选择一条规则，在「Webhook」区域启用并填写普通 HTTP(S)
+接收地址，点击「保存」。此功能直接 POST JSON，无需 Apprise URL。
+例如接收接口为 `POST /api/webhooks/messages`，地址应填写
+`https://你的服务域名/api/webhooks/messages`。若需要认证，在「Bearer Token」中只填写接收密钥，
+程序会发送 `Authorization: Bearer <接收密钥>` 和 `Content-Type: application/json`。
+Token 留空时保留已保存的值，输入新值可更换，勾选「清除已保存的 Token」并保存可移除认证。
+保存后页面仅显示是否已配置，不回传密钥原文；未配置 Token 时不发送 Authorization 请求头。
+请求超时可设置为 1–60 秒，默认 10 秒；HTTP 2xx 表示成功，不跟随重定向。
+
+规则总开关控制整条规则；「启用 Telegram 转发」与「Webhook → 启用」分别控制两路投递。
+旧规则默认保持 Telegram 转发开启、Webhook 关闭。两路并行执行，异常分别处理，
+Webhook 请求失败不会取消 Telegram 转发，Telegram 发送失败也不会阻止 Webhook。
+关闭 Telegram 转发可仅发送 Webhook（也会跳过原 Telegram 处理链上的 RSS、Apprise、编辑和删除原文操作）。
+机器人发送与用户原生转发均支持新 Webhook；现有 Apprise 推送配置保持原有行为。
+
+Webhook 复用来源话题匹配、规则关键词、延迟读取与文字替换，但独立于 Telegram 的 AI、
+媒体类型/大小过滤、仅 RSS、仅 Apprise 推送及发送结果。媒体不下载、不编码，
+图片（含图片类型文件）用 `image`，视频/动画用 `video`，音频用 `audio`，语音用 `voice`，
+其他文件用 `file`，其他媒体用 `media` 占位；链接预览不会产生媒体占位符。
+文字消息保留处理后的正文，媒体占位符按每个附件一行追加到 `text`；无正文的图片会发送 `image`。
+媒体组按消息 ID 排序并合并为一次请求。
+
+例如一条带正文、图片和视频的媒体组会发送：
+
+```json
+{
+  "rule_id": 7,
+  "chat_id": "-1001234567890",
+  "message_id": 101,
+  "grouped_id": "1234567890123456789",
+  "text": "消息正文\nimage\nvideo",
+  "media": [
+    {"message_id": 101, "type": "image"},
+    {"message_id": 102, "type": "video"}
+  ]
+}
+```
+
+普通消息的 `grouped_id` 为 `null`，纯文字的 `media` 为 `[]`。
+当前失败会记录日志，不自动重试或持久化补发；接收方可按 `rule_id`、`chat_id` 与
+`grouped_id`（普通消息用 `message_id`）去重。Webhook 地址仅在管理员规则页面配置和读取。
+
 
 
 ## 📰 RSS订阅

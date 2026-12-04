@@ -76,6 +76,11 @@
       enable_reverse_whitelist: $("reverse-whitelist").checked,
       enable_delay: $("enable-delay").checked,
       delay_seconds: $("delay-seconds").valueAsNumber,
+      enable_telegram: $("enable-telegram").checked,
+      enable_webhook: $("enable-webhook").checked,
+      webhook_url: $("webhook-url").value.trim(),
+      webhook_token: $("clear-webhook-token").checked ? "" : $("webhook-token").value.trim() || null,
+      webhook_timeout: $("webhook-timeout").valueAsNumber,
       replacements: replacements.map((item) => ({ ...item })),
       keywords: keywords.map((item) => ({ ...item })),
     };
@@ -102,7 +107,9 @@
       ? "白名单为空，所有消息将被拦截。"
       : "反转后的黑名单为空，所有消息将被拦截。";
     $("mode-note").hidden = $("use-bot").value === "true";
-    $("mode-note").textContent = "原生转发保留原文，文字替换与官网尾注不生效。";
+    $("mode-note").textContent = "Telegram 原生转发保留原文，文字替换与官网尾注不生效；Webhook 仍按文字替换配置处理。";
+    $("webhook-url").required = $("enable-webhook").checked;
+    $("webhook-token").disabled = $("clear-webhook-token").checked;
   }
   function renderRoutes() {
     const query = $("search").value.toLowerCase().trim();
@@ -271,11 +278,18 @@
       ["reverse-blacklist", "enable_reverse_blacklist"],
       ["reverse-whitelist", "enable_reverse_whitelist"],
       ["enable-delay", "enable_delay"],
+      ["enable-telegram", "enable_telegram"],
+      ["enable-webhook", "enable_webhook"],
     ])
       $(id).checked = d[key];
     $("use-bot").value = String(d.use_bot);
     $("forward-mode").value = d.forward_mode;
     $("delay-seconds").value = d.delay_seconds;
+    $("webhook-url").value = d.webhook_url;
+    $("webhook-token").value = "";
+    $("webhook-token").placeholder = data.has_webhook_token ? "已配置，留空保留；输入新值可更换" : "填写接收密钥";
+    $("clear-webhook-token").checked = false;
+    $("webhook-timeout").value = d.webhook_timeout;
     const websiteRules = replacements.filter(isWebsiteRule);
     $("footer-url").value =
       websiteRules.length === 1 ? websiteUrl(websiteRules[0]) : "";
@@ -484,6 +498,12 @@
     "reverse-whitelist",
     "enable-delay",
     "delay-seconds",
+    "enable-telegram",
+    "enable-webhook",
+    "webhook-url",
+    "webhook-token",
+    "clear-webhook-token",
+    "webhook-timeout",
   ])
     $(id).addEventListener("input", changed);
   function websiteUrl(item) {
@@ -563,6 +583,7 @@
   $("save-rule").addEventListener("click", async () => {
     if (!current || busy) return;
     if (!$("delay-seconds").reportValidity()) return;
+    if (!$("webhook-url").reportValidity() || !$("webhook-timeout").reportValidity()) return;
     setBusy(true);
     try {
       const result = await api(`/api/rules/${current.id}`, "PUT", {

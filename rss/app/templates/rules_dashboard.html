@@ -75,7 +75,7 @@
                   aria-labelledby="basic-heading"
                 >
                   <div class="section-title">
-                    <h3 id="basic-heading">转发</h3>
+                    <h3 id="basic-heading">规则</h3>
                     <label class="checkbox-label"
                       ><input id="enable-rule" type="checkbox" />启用</label
                     >
@@ -100,6 +100,11 @@
                       </select></label
                     >
                   </div>
+                  <div class="inline-actions">
+                    <label class="checkbox-label"
+                      ><input id="enable-telegram" type="checkbox" />启用 Telegram 转发</label
+                    >
+                  </div>
                   <div class="form-grid delay-settings">
                     <label class="checkbox-label"
                       ><input id="enable-delay" type="checkbox" />启用转发延迟</label
@@ -121,6 +126,41 @@
                     开启后等待指定秒数，再读取消息最新内容并转发。设为 0 则不等待。
                   </p>
                   <p id="mode-note" class="notice warning" hidden></p>
+                </section>
+                <section class="settings-section" aria-labelledby="webhook-heading">
+                  <div class="section-title">
+                    <h3 id="webhook-heading">Webhook</h3>
+                    <label class="checkbox-label"
+                      ><input id="enable-webhook" type="checkbox" />启用</label
+                    >
+                  </div>
+                  <label>接收地址
+                    <input
+                      id="webhook-url"
+                      type="url"
+                      maxlength="4096"
+                      placeholder="https://example.com/webhook"
+                      autocomplete="off"
+                      spellcheck="false"
+                      aria-describedby="webhook-hint"
+                    />
+                  </label>
+                  <label>Bearer Token（可选）
+                    <input id="webhook-token" type="password" maxlength="4096" autocomplete="new-password" spellcheck="false" aria-describedby="webhook-token-hint" />
+                  </label>
+                  <label class="checkbox-label">
+                    <input id="clear-webhook-token" type="checkbox" />清除已保存的 Token
+                  </label>
+                  <p id="webhook-token-hint" class="hint">
+                    只填写接收密钥，不加 Bearer 前缀。留空保留已保存的密钥，勾选清除后保存可移除认证。
+                  </p>
+                  <label>请求超时（秒）
+                    <input id="webhook-timeout" type="number" min="1" max="60" step="1" required />
+                  </label>
+                  <p id="webhook-hint" class="hint">
+                    通过 HTTP POST 发送 JSON。图片用 image、视频用 video 占位，其他附件用 audio、voice、file 或 media 占位，不上传文件。
+                    正文使用本规则的关键词过滤和文字替换，不执行 AI 或媒体过滤。两路独立投递，一方失败不会阻止另一方；关闭上方 Telegram 转发可仅推送 Webhook。
+                  </p>
                 </section>
                 <section
                   class="settings-section"

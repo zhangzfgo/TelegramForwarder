@@ -62,6 +62,12 @@ class ForwardRule(Base):
     # 推送相关字段
     enable_push = Column(Boolean, default=False)  # 是否启用推送
     enable_only_push = Column(Boolean, default=False)  # 是否只转发到推送配置
+    # 独立的 Telegram / 轻量 Webhook 投递开关
+    enable_telegram = Column(Boolean, nullable=False, default=True, server_default='1')
+    enable_webhook = Column(Boolean, nullable=False, default=False, server_default='0')
+    webhook_url = Column(String, nullable=False, default='', server_default='')
+    webhook_token = Column(String, nullable=False, default='', server_default='')
+    webhook_timeout = Column(Integer, nullable=False, default=10, server_default='10')
 
     # AI相关字段
     is_ai = Column(Boolean, default=False)  # 是否启用AI处理
@@ -389,6 +395,11 @@ def migrate_db(engine):
         'original_link_template': 'ALTER TABLE forward_rules ADD COLUMN original_link_template VARCHAR DEFAULT "原始连接：{original_link}"',
         'enable_push': 'ALTER TABLE forward_rules ADD COLUMN enable_push BOOLEAN DEFAULT FALSE',
         'enable_only_push': 'ALTER TABLE forward_rules ADD COLUMN enable_only_push BOOLEAN DEFAULT FALSE',
+        'enable_telegram': 'ALTER TABLE forward_rules ADD COLUMN enable_telegram BOOLEAN NOT NULL DEFAULT TRUE',
+        'enable_webhook': 'ALTER TABLE forward_rules ADD COLUMN enable_webhook BOOLEAN NOT NULL DEFAULT FALSE',
+        'webhook_url': "ALTER TABLE forward_rules ADD COLUMN webhook_url VARCHAR NOT NULL DEFAULT ''",
+        'webhook_token': "ALTER TABLE forward_rules ADD COLUMN webhook_token VARCHAR NOT NULL DEFAULT ''",
+        'webhook_timeout': 'ALTER TABLE forward_rules ADD COLUMN webhook_timeout INTEGER NOT NULL DEFAULT 10',
         'media_allow_text': 'ALTER TABLE forward_rules ADD COLUMN media_allow_text BOOLEAN DEFAULT FALSE',
         'enable_ai_upload_image': 'ALTER TABLE forward_rules ADD COLUMN enable_ai_upload_image BOOLEAN DEFAULT FALSE',
     }

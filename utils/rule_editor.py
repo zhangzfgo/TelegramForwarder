@@ -3,6 +3,7 @@ import hashlib
 import json
 import re
 from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
@@ -54,11 +55,36 @@ class RuleDraft(DraftModel):
     enable_reverse_whitelist: StrictBool
     enable_delay: StrictBool = False
     delay_seconds: int = Field(default=1, strict=True, ge=0, le=2147483647)
+    enable_telegram: StrictBool = True
+    enable_webhook: StrictBool = False
+    webhook_url: str = Field(default='', max_length=4096)
+    # None keeps the stored secret; an empty string explicitly clears it.
+    webhook_token: str | None = Field(default=None, max_length=4096, repr=False)
+    webhook_timeout: int = Field(default=10, strict=True, ge=1, le=60)
     replacements: list[ReplacementDraft] = Field(default_factory=list, max_length=200)
     keywords: list[KeywordDraft] = Field(default_factory=list, max_length=500)
 
     @model_validator(mode='after')
     def valid_collections(self):
+        if self.webhook_token is not None:
+            self.webhook_token = self.webhook_token.strip()
+            if self.webhook_token and not re.fullmatch(r'[A-Za-z0-9._~+/\-]+=*', self.webhook_token):
+                raise ValueError('Token 只需填写接收密钥，不要包含 Bearer 前缀、空白或换行')
+        self.webhook_url = self.webhook_url.strip()
+        if self.enable_webhook and not self.webhook_url:
+            raise ValueError('启用 Webhook 时必须填写接收地址')
+        if self.webhook_url:
+            try:
+                url = urlsplit(self.webhook_url)
+                valid = (url.scheme in ('http', 'https') and url.hostname
+                         and url.username is None
+                         and not url.fragment and not any(c.isspace() for c in self.webhook_url)
+                         and not any(ord(c) < 32 or ord(c) == 127 for c in self.webhook_url))
+                url.port  # Validate malformed or out-of-range ports as well.
+            except ValueError:
+                valid = False
+            if not valid:
+                raise ValueError('Webhook 地址必须是有效的 HTTP(S) URL，且不能包含用户密码或片段')
         for items, key in (
             (self.replacements, lambda r: (r.pattern, r.content)),
             (self.keywords, lambda k: (k.keyword, k.is_regex, k.is_blacklist)),
@@ -96,14 +122,18 @@ class PreviewDraft(RuleDraft):
 
 EDIT_FIELDS = ('enable_rule', 'use_bot', 'forward_mode', 'is_replace',
                'enable_reverse_blacklist', 'enable_reverse_whitelist',
-               'enable_delay', 'delay_seconds')
+               'enable_delay', 'delay_seconds', 'enable_telegram', 'enable_webhook',
+               'webhook_url', 'webhook_timeout', 'webhook_token')
 
 
 def snapshot(rule):
     data = {name: bool(getattr(rule, name)) for name in EDIT_FIELDS
-            if name not in ('forward_mode', 'delay_seconds')}
+            if name not in ('forward_mode', 'delay_seconds', 'webhook_url', 'webhook_timeout', 'webhook_token')}
     data['forward_mode'] = rule.forward_mode.value
     data['delay_seconds'] = rule.delay_seconds if rule.delay_seconds is not None else 1
+    data['webhook_url'] = rule.webhook_url or ''
+    data['webhook_token'] = None  # Never send stored credentials back to the browser.
+    data['webhook_timeout'] = rule.webhook_timeout if rule.webhook_timeout is not None else 10
     data['replacements'] = [{'id': r.id, 'pattern': r.pattern, 'content': r.content or ''}
                             for r in rule.replace_rules]
     data['keywords'] = [{'id': k.id, 'keyword': k.keyword or '', 'is_regex': bool(k.is_regex),
@@ -114,6 +144,7 @@ def snapshot(rule):
 
 def revision(rule):
     data = snapshot(rule)
+    data['webhook_token_digest'] = hashlib.sha256((rule.webhook_token or '').encode()).hexdigest()
     # Include settings which change preview semantics or the displayed destination.
     data['context'] = {name: getattr(rule, name) for name in (
         'source_chat_id', 'target_chat_id', 'source_topic_id', 'target_topic_id',
@@ -129,7 +160,9 @@ def editor_data(rule):
     if rule.enable_sync:
         notices.append('此页面仅保存当前规则，不会同步修改其他规则。')
     if not rule.use_bot:
-        notices.append('用户原生转发保留原文，不执行替换和官网尾注；需改为机器人发送才能处理文字。')
+        notices.append('Telegram 原生转发保留原文，不执行替换和官网尾注；Webhook 仍按文字替换配置处理。')
+    if rule.enable_webhook:
+        notices.append('正文预览展示 Telegram 的文字处理结果；Webhook 独立执行关键词过滤、文字替换和媒体占位，不调用 AI。')
     if rule.is_filter_user_info:
         notices.append('已开启发送者信息过滤。预览时请补充发送者信息，否则关键词判断可能与实际不同。')
     if rule.is_ai or rule.is_keyword_after_ai:
@@ -137,4 +170,5 @@ def editor_data(rule):
     if rule.handle_mode.value == 'EDIT' or rule.enable_only_push or rule.only_rss:
         notices.append('此规则开启了编辑原文、仅推送或仅 RSS 模式；文本预览不代表一定发送到 Telegram。')
     return {'id': rule.id, 'source': rule.source_label, 'target': rule.target_label,
-            'revision': revision(rule), 'draft': data, 'notices': notices}
+            'revision': revision(rule), 'draft': data, 'notices': notices,
+            'has_webhook_token': bool(rule.webhook_token)}

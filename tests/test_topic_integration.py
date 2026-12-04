@@ -233,6 +233,31 @@ class RuleFlowTests(unittest.IsolatedAsyncioTestCase):
             await listener.handle_user_message(event, NS(), NS())
             self.assertEqual(user_process.await_args.args[3].source_topic_id, 18)
 
+    async def test_listener_runs_webhook_for_native_and_webhook_only_rules_after_tg_failure(self):
+        with self.sessions() as session:
+            source, target = Chat(telegram_chat_id='111'), Chat(telegram_chat_id='222')
+            session.add_all([source, target])
+            session.flush()
+            for topic, use_bot, enable_telegram in ((12, True, True), (13, False, True), (14, True, False)):
+                session.add(ForwardRule(source_chat_id=source.id, target_chat_id=target.id,
+                                        target_topic_id=topic, use_bot=use_bot,
+                                        enable_telegram=enable_telegram, enable_webhook=True,
+                                        webhook_url='https://example.com/hook'))
+            session.commit()
+        event = NS(get_chat=AsyncMock(return_value=self.source), chat=self.source, sender_id=55,
+                   message=message(17))
+        bot_process = AsyncMock(side_effect=ValueError('target inaccessible'))
+        user_process, webhook = AsyncMock(), AsyncMock(return_value=True)
+        with patch.object(listener, 'get_session', self.sessions), \
+                patch.object(listener, 'process_forward_rule', bot_process), \
+                patch.object(listener.user_handler, 'process_forward_rule', user_process), \
+                patch('utils.rule_delivery.send_webhook', webhook), \
+                patch.object(listener.state_manager, 'get_state', return_value=(None, None, None)):
+            await listener.handle_user_message(event, NS(), NS())
+        bot_process.assert_awaited_once()
+        user_process.assert_awaited_once()
+        self.assertCountEqual([call.args[3].target_topic_id for call in webhook.await_args_list], [12, 13, 14])
+
     async def test_general_history_excludes_other_topics_and_ordinary_replies_stay_general(self):
         history = [message(17), message(reply=99), message(18), message()]
         for index, item in enumerate(history):

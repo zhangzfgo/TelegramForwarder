@@ -11,6 +11,7 @@ from managers.state_manager import state_manager
 from telethon.tl import types
 from filters.process import process_forward_rule
 from utils.topics import matches_topic
+from utils.rule_delivery import deliver_rule
 # 加载环境变量
 load_dotenv()
 
@@ -156,9 +157,9 @@ async def handle_user_message(event, user_client, bot_client):
             logger.info(f'处理转发规则 ID: {rule.id} (从 {source_chat.name} 转发到: {target_chat.name})')
             if rule.use_bot:
                 # 直接使用过滤器模块中的process_forward_rule函数
-                await process_forward_rule(bot_client, event, str(chat_id), rule)
+                await deliver_rule(bot_client, event, str(chat_id), rule, process_forward_rule)
             else:
-                await user_handler.process_forward_rule(user_client, event, str(chat_id), rule)
+                await deliver_rule(user_client, event, str(chat_id), rule, user_handler.process_forward_rule)
         
     except Exception as e:
         logger.error(f'处理用户消息时发生错误: {str(e)}')
