@@ -3,6 +3,7 @@ import hashlib
 import json
 import re
 from types import SimpleNamespace
+from typing import Literal
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
@@ -46,26 +47,19 @@ class KeywordDraft(DraftModel):
         return self
 
 
-class RuleDraft(DraftModel):
-    enable_rule: StrictBool
-    use_bot: StrictBool
-    forward_mode: ForwardMode
-    is_replace: StrictBool
-    enable_reverse_blacklist: StrictBool
-    enable_reverse_whitelist: StrictBool
-    enable_delay: StrictBool = False
-    delay_seconds: int = Field(default=1, strict=True, ge=0, le=2147483647)
-    enable_telegram: StrictBool = True
+class WebhookSettings(DraftModel):
     enable_webhook: StrictBool = False
     webhook_url: str = Field(default='', max_length=4096)
+    webhook_blogger_name: str = Field(default='', max_length=200)
     # None keeps the stored secret; an empty string explicitly clears it.
     webhook_token: str | None = Field(default=None, max_length=4096, repr=False)
     webhook_timeout: int = Field(default=10, strict=True, ge=1, le=60)
-    replacements: list[ReplacementDraft] = Field(default_factory=list, max_length=200)
-    keywords: list[KeywordDraft] = Field(default_factory=list, max_length=500)
 
     @model_validator(mode='after')
-    def valid_collections(self):
+    def valid_webhook(self):
+        self.webhook_blogger_name = self.webhook_blogger_name.strip()
+        if self.enable_webhook and not self.webhook_blogger_name:
+            raise ValueError('启用 Webhook 时必须填写博主名称')
         if self.webhook_token is not None:
             self.webhook_token = self.webhook_token.strip()
             if self.webhook_token and not re.fullmatch(r'[A-Za-z0-9._~+/\-]+=*', self.webhook_token):
@@ -85,6 +79,29 @@ class RuleDraft(DraftModel):
                 valid = False
             if not valid:
                 raise ValueError('Webhook 地址必须是有效的 HTTP(S) URL，且不能包含用户密码或片段')
+        return self
+
+
+class WebhookTestDraft(WebhookSettings):
+    enable_webhook: Literal[True] = True
+    type: Literal['text', 'image', 'video', 'mixed'] = 'text'
+
+
+class RuleDraft(WebhookSettings):
+    enable_rule: StrictBool
+    use_bot: StrictBool
+    forward_mode: ForwardMode
+    is_replace: StrictBool
+    enable_reverse_blacklist: StrictBool
+    enable_reverse_whitelist: StrictBool
+    enable_delay: StrictBool = False
+    delay_seconds: int = Field(default=1, strict=True, ge=0, le=2147483647)
+    enable_telegram: StrictBool = True
+    replacements: list[ReplacementDraft] = Field(default_factory=list, max_length=200)
+    keywords: list[KeywordDraft] = Field(default_factory=list, max_length=500)
+
+    @model_validator(mode='after')
+    def valid_collections(self):
         for items, key in (
             (self.replacements, lambda r: (r.pattern, r.content)),
             (self.keywords, lambda k: (k.keyword, k.is_regex, k.is_blacklist)),
@@ -123,15 +140,16 @@ class PreviewDraft(RuleDraft):
 EDIT_FIELDS = ('enable_rule', 'use_bot', 'forward_mode', 'is_replace',
                'enable_reverse_blacklist', 'enable_reverse_whitelist',
                'enable_delay', 'delay_seconds', 'enable_telegram', 'enable_webhook',
-               'webhook_url', 'webhook_timeout', 'webhook_token')
+               'webhook_url', 'webhook_timeout', 'webhook_token', 'webhook_blogger_name')
 
 
 def snapshot(rule):
     data = {name: bool(getattr(rule, name)) for name in EDIT_FIELDS
-            if name not in ('forward_mode', 'delay_seconds', 'webhook_url', 'webhook_timeout', 'webhook_token')}
+            if name not in ('forward_mode', 'delay_seconds', 'webhook_url', 'webhook_timeout', 'webhook_token', 'webhook_blogger_name')}
     data['forward_mode'] = rule.forward_mode.value
     data['delay_seconds'] = rule.delay_seconds if rule.delay_seconds is not None else 1
     data['webhook_url'] = rule.webhook_url or ''
+    data['webhook_blogger_name'] = rule.webhook_blogger_name or ''
     data['webhook_token'] = None  # Never send stored credentials back to the browser.
     data['webhook_timeout'] = rule.webhook_timeout if rule.webhook_timeout is not None else 10
     data['replacements'] = [{'id': r.id, 'pattern': r.pattern, 'content': r.content or ''}
@@ -162,7 +180,7 @@ def editor_data(rule):
     if not rule.use_bot:
         notices.append('Telegram 原生转发保留原文，不执行替换和官网尾注；Webhook 仍按文字替换配置处理。')
     if rule.enable_webhook:
-        notices.append('正文预览展示 Telegram 的文字处理结果；Webhook 独立执行关键词过滤、文字替换和媒体占位，不调用 AI。')
+        notices.append('正文预览展示 Telegram 的文字处理结果；Webhook 独立执行关键词过滤和文字替换，用 type 表示媒体类型，不调用 AI。')
     if rule.is_filter_user_info:
         notices.append('已开启发送者信息过滤。预览时请补充发送者信息，否则关键词判断可能与实际不同。')
     if rule.is_ai or rule.is_keyword_after_ai:

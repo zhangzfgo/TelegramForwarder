@@ -2,22 +2,26 @@
 import asyncio
 import json
 import unittest
+from datetime import datetime, timezone
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, patch
 
 from aiohttp import web
+import aiohttp
 from telethon import events
 from telethon.tl import types
 
 from enums.enums import ForwardMode
 from utils.rule_delivery import deliver_rule
-from utils.webhook import media_placeholder, send_webhook
+from utils.webhook import media_placeholder, message_payload, send_webhook
 
 
 def message(message_id=101, text='', **changes):
-    return NS(id=message_id, text=text, grouped_id=None, media=None, document=None,
-              download_media=AsyncMock(side_effect=AssertionError('Webhook must not download media')),
-              **changes)
+    values = dict(id=message_id, text=text, grouped_id=None, media=None, document=None,
+                  peer_id=types.PeerChannel(123),
+                  download_media=AsyncMock(side_effect=AssertionError('Webhook must not download media')))
+    values.update(changes)
+    return NS(**values)
 
 
 class WebhookTests(unittest.IsolatedAsyncioTestCase):
@@ -28,7 +32,13 @@ class WebhookTests(unittest.IsolatedAsyncioTestCase):
 
         async def receive(request):
             self.authorization.append(request.headers.get('Authorization'))
-            self.requests.append((request.content_type, await request.json()))
+            payload = await request.json()
+            allowed = {'blogger_name', 'message', 'type', 'source', 'event_id', 'created_at', 'source_url'}
+            if set(payload) - allowed or not {'blogger_name', 'message', 'type', 'event_id'} <= payload.keys():
+                return web.Response(status=422)
+            if payload['type'] not in ('text', 'image', 'video', 'mixed') or not payload['blogger_name']:
+                return web.Response(status=422)
+            self.requests.append((request.content_type, payload))
             return web.Response(status=self.status)
 
         app = web.Application()
@@ -41,6 +51,7 @@ class WebhookTests(unittest.IsolatedAsyncioTestCase):
         port = site._server.sockets[0].getsockname()[1]
         self.rule = NS(id=7, enable_rule=True, enable_telegram=True, enable_webhook=True,
                        webhook_url=f'http://127.0.0.1:{port}/hook', webhook_timeout=1,
+                       webhook_blogger_name='行情观察',
                        enable_delay=False, delay_seconds=0,
                        forward_mode=ForwardMode.BLACKLIST, keywords=[],
                        enable_reverse_blacklist=False, enable_reverse_whitelist=False,
@@ -53,8 +64,8 @@ class WebhookTests(unittest.IsolatedAsyncioTestCase):
     async def test_text_and_real_telethon_image_video_have_no_binary_payload(self):
         self.assertTrue(await self.send())
         self.assertEqual(self.requests[-1], ('application/json', {
-            'rule_id': 7, 'chat_id': '-100123', 'message_id': 101, 'grouped_id': None,
-            'text': '正文', 'media': [],
+            'blogger_name': '行情观察', 'message': '正文', 'type': 'text', 'source': 'telegram',
+            'event_id': 'rule:7:chat:-100123:message:101', 'source_url': 'https://t.me/c/123/101',
         }))
         photo = types.Message(id=102, peer_id=types.PeerChannel(123), message='', media=types.MessageMediaPhoto(
             photo=types.PhotoEmpty(id=42)))
@@ -62,15 +73,15 @@ class WebhookTests(unittest.IsolatedAsyncioTestCase):
             document=types.Document(id=43, access_hash=1, file_reference=b'secret-binary',
                                     date=None, mime_type='video/mp4', size=999999999, dc_id=1,
                                     attributes=[types.DocumentAttributeVideo(duration=8, w=1920, h=1080)])))
-        for item, text, kind in ((photo, 'image', 'image'), (video, '视频标题\nvideo', 'video')):
+        for item, text, kind in ((photo, '', 'image'), (video, '视频标题', 'video')):
             item._finish_init(NS(_mb_entity_cache={}, _self_id=999, parse_mode=None), {}, None)
             self.event.message = item
             with patch.object(item, 'download_media', AsyncMock()) as download:
                 self.assertTrue(await self.send())
                 download.assert_not_awaited()
             payload = self.requests[-1][1]
-            self.assertEqual(payload['text'], text)
-            self.assertEqual(payload['media'], [{'message_id': item.id, 'type': kind}])
+            self.assertEqual(payload['message'], text)
+            self.assertEqual(payload['type'], kind)
             self.assertLess(len(json.dumps(payload)), 400)
 
     async def test_other_media_and_web_previews(self):
@@ -95,6 +106,29 @@ class WebhookTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await self.send())
         self.assertIsNone(self.authorization[-1])
 
+    async def test_repeated_single_message_is_identical_and_ids_are_scoped(self):
+        self.assertTrue(await self.send())
+        self.assertTrue(await self.send())
+        self.assertEqual(self.requests[0], self.requests[1])
+        original = self.requests[0][1]['event_id']
+        self.event.message.id += 1
+        self.assertTrue(await self.send())
+        self.assertNotEqual(self.requests[-1][1]['event_id'], original)
+        self.event.message.id -= 1
+        self.event.chat_id = -100456
+        self.assertTrue(await self.send())
+        self.assertNotEqual(self.requests[-1][1]['event_id'], original)
+        self.event.chat_id = -100123
+        self.rule.id = 8
+        self.assertTrue(await self.send())
+        self.assertNotEqual(self.requests[-1][1]['event_id'], original)
+
+    async def test_connection_error_is_safe_for_web_test_response(self):
+        with patch('utils.webhook.aiohttp.ClientSession.post',
+                   side_effect=aiohttp.ClientConnectionError('https://secret.example/?token=private')):
+            with self.assertRaisesRegex(RuntimeError, '^Webhook 连接失败，请检查地址和网络$'):
+                await self.send()
+
     async def test_album_sorted_combined_once_and_uses_caption_replacements(self):
         first = message(101, photo=True)
         first.grouped_id = 999
@@ -118,13 +152,17 @@ class WebhookTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await self.send())
         self.assertEqual(len(self.requests), 1)
         payload = self.requests[0][1]
-        self.assertEqual(payload['text'], '替换后\nimage\nvideo')
-        self.assertEqual(payload['grouped_id'], '999')
-        self.assertEqual(payload['media'], [
-            {'message_id': 101, 'type': 'image'}, {'message_id': 102, 'type': 'video'}])
+        self.assertEqual(payload['message'], '替换后')
+        self.assertEqual(payload['type'], 'mixed')
+        self.assertEqual(payload['event_id'], 'rule:7:chat:-100123:group:999')
+        self.assertEqual(payload['source_url'], 'https://t.me/c/123/101')
+        self.event.message = first
+        self.assertTrue(await self.send())
+        self.assertEqual(self.requests[1][1], payload)
         first.download_media.assert_not_awaited()
         second.download_media.assert_not_awaited()
-        self.assertEqual(self.event.message.text, '原文')
+        self.assertEqual(second.text, '原文')
+        self.assertEqual(first.text, '')
 
     async def test_keyword_rejection_and_empty_text_do_not_send(self):
         self.rule.keywords = [NS(keyword='正文', is_regex=False, is_blacklist=True)]
@@ -166,7 +204,8 @@ class WebhookTests(unittest.IsolatedAsyncioTestCase):
         with patch('utils.webhook.DelayFilter.process', side_effect=refresh):
             self.assertTrue(await self.send())
         self.assertIs(self.event.message, original)
-        self.assertEqual(self.requests[-1][1]['text'], '最新正文\nimage')
+        self.assertEqual(self.requests[-1][1]['message'], '最新正文')
+        self.assertEqual(self.requests[-1][1]['type'], 'image')
 
     async def test_slow_webhook_does_not_delay_telegram_and_timeout_is_contained(self):
         entered, release, sent = asyncio.Event(), asyncio.Event(), asyncio.Event()
@@ -226,7 +265,7 @@ class WebhookTests(unittest.IsolatedAsyncioTestCase):
         result = await deliver_rule(NS(), self.event, '123', self.rule, sender)
         self.assertEqual(result, [True, True])
         self.assertIs(self.event.message, original)
-        self.assertEqual(self.requests[-1][1]['text'], '正文')
+        self.assertEqual(self.requests[-1][1]['message'], '正文')
 
     async def test_real_telethon_event_is_preserved_across_branches(self):
         original = types.Message(id=101, peer_id=types.PeerChannel(123), message='正文')
@@ -239,7 +278,51 @@ class WebhookTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(await deliver_rule(NS(), event, '123', self.rule, sender), [True, True])
         self.assertIs(event.message, original)
-        self.assertEqual(self.requests[-1][1]['text'], '正文')
+        self.assertEqual(self.requests[-1][1]['message'], '正文')
+
+    async def test_original_timestamp_public_link_and_manual_name(self):
+        self.event.chat = NS(username='example')
+        self.event.message.date = datetime(2026, 12, 4, 0, 0, tzinfo=timezone.utc)
+        self.assertTrue(await self.send())
+        payload = self.requests[-1][1]
+        self.assertEqual(payload['created_at'], 1796342400)
+        self.assertIs(type(payload['created_at']), int)
+        self.assertEqual(payload['source_url'], 'https://t.me/example/101')
+        self.assertEqual(payload['blogger_name'], '行情观察')
+        self.rule.webhook_blogger_name = '  '
+        with self.assertRaisesRegex(ValueError, '博主名称'):
+            await self.send()
+        self.assertEqual(len(self.requests), 1)
+
+    async def test_private_user_has_no_source_link_or_invented_timestamp(self):
+        self.event.chat_id = 123
+        self.event.message.peer_id = types.PeerUser(123)
+        self.event.chat = NS(username='private_user')
+        self.assertTrue(await self.send())
+        self.assertNotIn('source_url', self.requests[-1][1])
+        self.assertNotIn('created_at', self.requests[-1][1])
+
+    async def test_homogeneous_albums_and_caption_do_not_change_media_type(self):
+        for kind in ('image', 'video'):
+            for caption in ('', '正文'):
+                with self.subTest(kind=kind, caption=caption):
+                    first = message(101, **{'photo' if kind == 'image' else 'video': True})
+                    second = message(102, **{'photo' if kind == 'image' else 'video': True})
+                    first.grouped_id = second.grouped_id = 999
+                    first.date = datetime(2026, 12, 4, tzinfo=timezone.utc)
+                    second.date = datetime(2026, 12, 5, tzinfo=timezone.utc)
+                    payload = message_payload(self.rule, -100123, [second, first], caption)
+                    self.assertEqual(payload['type'], kind)
+                    self.assertEqual(payload['message'], caption)
+                    self.assertEqual(payload['created_at'], 1796342400)
+                    self.assertEqual(payload, message_payload(self.rule, -100123, [first, second], caption))
+
+    async def test_unsupported_attachment_without_text_is_skipped(self):
+        self.event.message = message(document=NS(mime_type='application/pdf'))
+        self.assertFalse(await self.send())
+        self.event.message.text = '文件说明'
+        self.assertTrue(await self.send())
+        self.assertEqual(self.requests[-1][1]['type'], 'text')
 
     async def test_client_error_does_not_log_secret_url(self):
         secret = 'https://example.invalid/hook?token=private-value'

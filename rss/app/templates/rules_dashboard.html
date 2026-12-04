@@ -134,6 +134,9 @@
                       ><input id="enable-webhook" type="checkbox" />启用</label
                     >
                   </div>
+                  <label>博主名称（启用时必填）
+                    <input id="webhook-blogger-name" type="text" maxlength="200" placeholder="填写真实博主名称" />
+                  </label>
                   <label>接收地址
                     <input
                       id="webhook-url"
@@ -158,9 +161,20 @@
                     <input id="webhook-timeout" type="number" min="1" max="60" step="1" required />
                   </label>
                   <p id="webhook-hint" class="hint">
-                    通过 HTTP POST 发送 JSON。图片用 image、视频用 video 占位，其他附件用 audio、voice、file 或 media 占位，不上传文件。
+                    通过 HTTP POST 发送 JSON。正文使用 message；type 为 text、image、video 或 mixed，文字加图片仍为 image，文字加视频仍为 video。正文不追加占位符，不发送媒体文件、媒体链接或 Base64。
                     正文使用本规则的关键词过滤和文字替换，不执行 AI 或媒体过滤。两路独立投递，一方失败不会阻止另一方；关闭上方 Telegram 转发可仅推送 Webhook。
                   </p>
+                  <label>测试消息类型
+                    <select id="webhook-test-type">
+                      <option value="text">文字 text</option>
+                      <option value="image">图片 image</option>
+                      <option value="video">视频 video</option>
+                      <option value="mixed">图片和视频 mixed</option>
+                    </select>
+                  </label>
+                  <button id="test-webhook" type="button">测试发送</button>
+                  <p class="hint">使用当前填写的博主名称、接收地址和 Token，实际发送一条测试消息；留空 Token 沿用已保存密钥。无需保存或启用规则，不执行过滤和替换，也不发送到 Telegram。</p>
+                  <p id="webhook-test-result" role="status" aria-live="polite" hidden></p>
                 </section>
                 <section
                   class="settings-section"

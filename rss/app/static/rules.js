@@ -78,6 +78,7 @@
       delay_seconds: $("delay-seconds").valueAsNumber,
       enable_telegram: $("enable-telegram").checked,
       enable_webhook: $("enable-webhook").checked,
+      webhook_blogger_name: $("webhook-blogger-name").value.trim(),
       webhook_url: $("webhook-url").value.trim(),
       webhook_token: $("clear-webhook-token").checked ? "" : $("webhook-token").value.trim() || null,
       webhook_timeout: $("webhook-timeout").valueAsNumber,
@@ -109,6 +110,7 @@
     $("mode-note").hidden = $("use-bot").value === "true";
     $("mode-note").textContent = "Telegram 原生转发保留原文，文字替换与官网尾注不生效；Webhook 仍按文字替换配置处理。";
     $("webhook-url").required = $("enable-webhook").checked;
+    $("webhook-blogger-name").required = $("enable-webhook").checked;
     $("webhook-token").disabled = $("clear-webhook-token").checked;
   }
   function renderRoutes() {
@@ -286,6 +288,8 @@
     $("forward-mode").value = d.forward_mode;
     $("delay-seconds").value = d.delay_seconds;
     $("webhook-url").value = d.webhook_url;
+    $("webhook-blogger-name").value = d.webhook_blogger_name;
+    $("webhook-test-result").hidden = true;
     $("webhook-token").value = "";
     $("webhook-token").placeholder = data.has_webhook_token ? "已配置，留空保留；输入新值可更换" : "填写接收密钥";
     $("clear-webhook-token").checked = false;
@@ -501,6 +505,7 @@
     "enable-telegram",
     "enable-webhook",
     "webhook-url",
+    "webhook-blogger-name",
     "webhook-token",
     "clear-webhook-token",
     "webhook-timeout",
@@ -583,7 +588,7 @@
   $("save-rule").addEventListener("click", async () => {
     if (!current || busy) return;
     if (!$("delay-seconds").reportValidity()) return;
-    if (!$("webhook-url").reportValidity() || !$("webhook-timeout").reportValidity()) return;
+    if (!$("webhook-blogger-name").reportValidity() || !$("webhook-url").reportValidity() || !$("webhook-timeout").reportValidity()) return;
     setBusy(true);
     try {
       const result = await api(`/api/rules/${current.id}`, "PUT", {
@@ -601,6 +606,33 @@
       notify(error.message, true);
     } finally {
       setBusy(false);
+    }
+  });
+  $("test-webhook").addEventListener("click", async () => {
+    if (!current || busy) return;
+    const d = draft();
+    if (!d.webhook_blogger_name || !d.webhook_url)
+      return notify("测试发送需要填写博主名称和接收地址。", true);
+    if (!$("webhook-blogger-name").reportValidity() || !$("webhook-url").reportValidity() || !$("webhook-timeout").reportValidity()) return;
+    const body = {
+      webhook_blogger_name: d.webhook_blogger_name,
+      webhook_url: d.webhook_url,
+      webhook_token: d.webhook_token,
+      webhook_timeout: d.webhook_timeout,
+      type: $("webhook-test-type").value,
+    };
+    setBusy(true);
+    $("test-webhook").textContent = "正在发送…";
+    $("webhook-test-result").hidden = false;
+    $("webhook-test-result").textContent = "正在发送测试消息…";
+    try {
+      const result = await api(`/api/rules/${current.id}/webhook/test`, "POST", body);
+      $("webhook-test-result").textContent = `测试发送成功（HTTP ${result.status}），事件 ID：${result.event_id}`;
+    } catch (error) {
+      $("webhook-test-result").textContent = `测试发送失败：${error.message}`;
+    } finally {
+      setBusy(false);
+      $("test-webhook").textContent = "测试发送";
     }
   });
   $("run-preview").addEventListener("click", async () => {

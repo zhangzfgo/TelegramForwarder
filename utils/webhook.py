@@ -1,8 +1,11 @@
 """Lightweight JSON delivery: media metadata only, never attachments."""
 import asyncio
 import logging
+from datetime import timezone
 
 import aiohttp
+from telethon import utils as telegram_utils
+from telethon.tl.types import PeerChannel
 
 from filters.context import MessageContext
 from filters.delay_filter import DelayFilter
@@ -62,6 +65,75 @@ async def collect_messages(event):
     return [messages[key] for key in sorted(messages)]
 
 
+async def source_url(event, message):
+    """Link the canonical album message, without requiring a public username."""
+    peer = getattr(message, 'peer_id', None)
+    if isinstance(peer, PeerChannel):
+        channel_id = peer.channel_id
+    else:
+        entity_id, peer_type = telegram_utils.resolve_id(event.chat_id)
+        if peer_type is not PeerChannel:
+            return None
+        channel_id = entity_id
+    chat = getattr(event, 'chat', None)
+    if chat is None and callable(getattr(event, 'get_chat', None)):
+        try:
+            chat = await event.get_chat()
+        except Exception:
+            pass  # Links are optional; delivery must not depend on entity lookup.
+    username = getattr(chat, 'username', None)
+    if username:
+        return f'https://t.me/{username}/{message.id}'
+    return f'https://t.me/c/{channel_id}/{message.id}'
+
+
+def message_payload(rule, chat_id, messages, text, link=None):
+    """Only fields accepted by the receiver; IDs do not depend on album trigger."""
+    blogger_name = (getattr(rule, 'webhook_blogger_name', '') or '').strip()
+    if not blogger_name:
+        logger.warning('规则 %s 未填写 Webhook 博主名称，请在网页配置', rule.id)
+        raise ValueError('请先填写 Webhook 博主名称')
+    messages = sorted(messages, key=lambda item: item.id)
+    first = messages[0]
+    kinds = {media_placeholder(item) for item in messages} & {'image', 'video'}
+    kind = 'mixed' if len(kinds) == 2 else next(iter(kinds), 'text')
+    if kind == 'text' and not text:
+        return None
+    group_id = getattr(first, 'grouped_id', None)
+    identity = f'group:{group_id}' if group_id is not None else f'message:{first.id}'
+    payload = {
+        'blogger_name': blogger_name,
+        'message': text or '',
+        'type': kind,
+        'source': 'telegram',
+        'event_id': f'rule:{rule.id}:chat:{chat_id}:{identity}',
+    }
+    date = getattr(first, 'date', None)
+    if date is not None:
+        if date.tzinfo is None:
+            date = date.replace(tzinfo=timezone.utc)
+        payload['created_at'] = int(date.timestamp())
+    if link:
+        payload['source_url'] = link
+    return payload
+
+
+async def post_webhook(url, token, timeout, payload):
+    """Shared by live and test delivery; errors never include credentials or URL."""
+    headers = {'Authorization': f'Bearer {token}'} if token else {}
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as session:
+            async with session.post(url, json=payload, headers=headers, allow_redirects=False) as response:
+                if not 200 <= response.status < 300:
+                    logger.warning('Webhook 返回 HTTP %s', response.status)
+                    raise RuntimeError(f'Webhook HTTP {response.status}')
+                return response.status
+    except asyncio.TimeoutError:
+        raise RuntimeError('Webhook 请求超时') from None
+    except aiohttp.ClientError:
+        raise RuntimeError('Webhook 连接失败，请检查地址和网络') from None
+
+
 async def send_webhook(client, event, chat_id, rule):
     """Apply text rules in a separate context; no Telegram sending or media I/O."""
     # DelayFilter replaces event.message. Keep that mutation local to this branch.
@@ -80,30 +152,11 @@ async def send_webhook(client, event, chat_id, rule):
         return False
     await ReplaceFilter().process(context)
 
-    media = []
-    for message in messages:
-        placeholder = media_placeholder(message)
-        if placeholder:
-            media.append({'message_id': message.id, 'type': placeholder})
-    text = '\n'.join(part for part in [context.message_text, *(item['type'] for item in media)] if part)
-    if not text:
+    payload = message_payload(rule, event.chat_id, messages, context.message_text,
+                              await source_url(event, messages[0]))
+    if payload is None:
         return False
-    payload = {
-        'rule_id': rule.id,
-        'chat_id': str(event.chat_id),
-        'message_id': event.message.id,
-        'grouped_id': str(context.media_group_id) if context.media_group_id is not None else None,
-        'text': text,
-        'media': media,
-    }
-    timeout = aiohttp.ClientTimeout(total=rule.webhook_timeout)
-    token = getattr(rule, 'webhook_token', '') or ''
-    headers = {'Authorization': f'Bearer {token}'} if token else {}
-    async with aiohttp.ClientSession(timeout=timeout) as session:
-        # Do not follow redirects or include the destination URL in error logs.
-        async with session.post(rule.webhook_url, json=payload, headers=headers, allow_redirects=False) as response:
-            if not 200 <= response.status < 300:
-                logger.warning('规则 %s Webhook 返回 HTTP %s', rule.id, response.status)
-                raise RuntimeError(f'Webhook HTTP {response.status}')
+    await post_webhook(rule.webhook_url, getattr(rule, 'webhook_token', '') or '',
+                       rule.webhook_timeout, payload)
     logger.info('规则 %s Webhook 推送成功', rule.id)
     return True

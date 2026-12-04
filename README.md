@@ -442,14 +442,19 @@ AI处理提示词中可以使用以下格式：
 
 ### 网页端轻量 Webhook（媒体占位符）
 
-在网页 `/rules` 中选择一条规则，在「Webhook」区域启用并填写普通 HTTP(S)
-接收地址，点击「保存」。此功能直接 POST JSON，无需 Apprise URL。
+在网页 `/rules` 中选择一条规则，在「Webhook」区域手填真实博主名称（必填）、普通 HTTP(S)
+接收地址，启用并点击「保存」。博主名称按规则单独配置，不自动读取 Telegram 名称。此功能直接 POST JSON，无需 Apprise URL。
 例如接收接口为 `POST /api/webhooks/messages`，地址应填写
 `https://你的服务域名/api/webhooks/messages`。若需要认证，在「Bearer Token」中只填写接收密钥，
 程序会发送 `Authorization: Bearer <接收密钥>` 和 `Content-Type: application/json`。
 Token 留空时保留已保存的值，输入新值可更换，勾选「清除已保存的 Token」并保存可移除认证。
 保存后页面仅显示是否已配置，不回传密钥原文；未配置 Token 时不发送 Authorization 请求头。
 请求超时可设置为 1–60 秒，默认 10 秒；HTTP 2xx 表示成功，不跟随重定向。
+
+「测试发送」使用当前草稿的博主名称、地址、Token 和超时，实际发送一条固定正文的测试消息，
+可选择 `text`、`image`、`video`、`mixed` 四种类型。Token 留空沿用已保存密钥，勾选清除则测试不带认证。
+测试无需保存或启用规则，不改数据库、不经过关键词和替换规则、不发送到 Telegram；页面显示 HTTP 状态或错误。
+每次点击产生独立的 `test:rule:...` 事件 ID，接收端会将其视为新消息。
 
 规则总开关控制整条规则；「启用 Telegram 转发」与「Webhook → 启用」分别控制两路投递。
 旧规则默认保持 Telegram 转发开启、Webhook 关闭。两路并行执行，异常分别处理，
@@ -458,31 +463,34 @@ Webhook 请求失败不会取消 Telegram 转发，Telegram 发送失败也不�
 机器人发送与用户原生转发均支持新 Webhook；现有 Apprise 推送配置保持原有行为。
 
 Webhook 复用来源话题匹配、规则关键词、延迟读取与文字替换，但独立于 Telegram 的 AI、
-媒体类型/大小过滤、仅 RSS、仅 Apprise 推送及发送结果。媒体不下载、不编码，
-图片（含图片类型文件）用 `image`，视频/动画用 `video`，音频用 `audio`，语音用 `voice`，
-其他文件用 `file`，其他媒体用 `media` 占位；链接预览不会产生媒体占位符。
-文字消息保留处理后的正文，媒体占位符按每个附件一行追加到 `text`；无正文的图片会发送 `image`。
-媒体组按消息 ID 排序并合并为一次请求。
+媒体类型/大小过滤、仅 RSS、仅 Apprise 推送及发送结果。媒体不下载、不编码，不发送文件、媒体链接或 Base64。
+正文保留文字处理结果，使用 `message` 字段，纯媒体传空字符串，正文不追加占位符。
+顶层 `type`：纯文字为 `text`；图片或多张图片为 `image`；视频/动画或多个视频为 `video`；
+同一媒体组同时包含图片和视频为 `mixed`。文字加图片仍为 `image`，文字加视频仍为 `video`。
+其他附件只发送附带正文（`text`），没有正文则跳过；链接预览按文字处理。
+媒体组按消息 ID 排序并合并为一次请求，使用第一条非空正文。
 
 例如一条带正文、图片和视频的媒体组会发送：
 
 ```json
 {
-  "rule_id": 7,
-  "chat_id": "-1001234567890",
-  "message_id": 101,
-  "grouped_id": "1234567890123456789",
-  "text": "消息正文\nimage\nvideo",
-  "media": [
-    {"message_id": 101, "type": "image"},
-    {"message_id": 102, "type": "video"}
-  ]
+  "blogger_name": "行情观察",
+  "message": "消息正文",
+  "type": "mixed",
+  "source": "telegram",
+  "event_id": "rule:7:chat:-1001234567890:group:1234567890123456789",
+  "created_at": 1796342400,
+  "source_url": "https://t.me/example/101"
 }
 ```
 
-普通消息的 `grouped_id` 为 `null`，纯文字的 `media` 为 `[]`。
-当前失败会记录日志，不自动重试或持久化补发；接收方可按 `rule_id`、`chat_id` 与
-`grouped_id`（普通消息用 `message_id`）去重。Webhook 地址仅在管理员规则页面配置和读取。
+普通消息的 `event_id` 为 `rule:<规则ID>:chat:<来源聊天ID>:message:<消息ID>`，
+媒体组为 `rule:<规则ID>:chat:<来源聊天ID>:group:<媒体组ID>`，与触发组内的哪条消息无关，可用于重复推送去重。
+`created_at` 是原消息创建时间的 Unix 秒级整数，媒体组采用排序后第一条消息的时间；取不到时省略，由接收端记录接收时间。
+`source_url` 为可选原消息链接，优先公开用户名链接，私有频道/超级群使用 `t.me/c/...`（需有访问权限），普通私聊没有可用链接则省略。
+不发送 `rule_id`、`chat_id`、`message_id`、`grouped_id`、`text`、`media` 或 `images` 等额外字段。
+当前失败会记录日志，不自动重试或持久化补发；如对请求进行重试，应复用原请求体，保持 ID 和内容不变。
+Webhook 地址仅在管理员规则页面配置和读取。升级后已有 Webhook 规则需要补填博主名称才能继续推送，Telegram 转发不受影响。
 
 
 

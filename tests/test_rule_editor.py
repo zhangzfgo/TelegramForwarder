@@ -304,8 +304,10 @@ class RuleEditorTests(unittest.TestCase):
         self.assertTrue(data['draft']['enable_telegram'])
         self.assertFalse(data['draft']['enable_webhook'])
         self.assertEqual(data['draft']['webhook_url'], '')
+        self.assertEqual(data['draft']['webhook_blogger_name'], '')
         self.assertEqual(data['draft']['webhook_timeout'], 10)
         data['draft'].update(enable_webhook=True,
+                             webhook_blogger_name=' 行情观察 ',
                              webhook_url=' https://example.com/hook?token=opaque ',
                              webhook_timeout=25)
         response = self.save(data)
@@ -315,6 +317,7 @@ class RuleEditorTests(unittest.TestCase):
         self.assertTrue(saved['draft']['enable_webhook'])
         self.assertEqual(saved['draft']['webhook_url'], 'https://example.com/hook?token=opaque')
         self.assertEqual(saved['draft']['webhook_timeout'], 25)
+        self.assertEqual(saved['draft']['webhook_blogger_name'], '行情观察')
         for key in ('use_bot', 'forward_mode', 'is_replace', 'replacements', 'keywords'):
             self.assertEqual(saved['draft'][key], original['draft'][key])
         data = self.data()
@@ -328,6 +331,7 @@ class RuleEditorTests(unittest.TestCase):
             self.assertFalse(other.enable_webhook)
             self.assertTrue(other.enable_telegram)
             self.assertEqual(other.webhook_url, '')
+            self.assertEqual(other.webhook_blogger_name, '')
         data = self.data()
         data['draft']['enable_webhook'] = False
         self.assertEqual(self.save(data).status_code, 200)
@@ -338,6 +342,8 @@ class RuleEditorTests(unittest.TestCase):
         original = self.data()
         for changes in (
             {'enable_webhook': True}, {'enable_webhook': 'true'}, {'enable_telegram': 0},
+            {'enable_webhook': True, 'webhook_url': 'https://example.com/hook', 'webhook_blogger_name': '  '},
+            {'webhook_blogger_name': '名' * 201},
             {'webhook_url': 'jsons://example.com/hook'}, {'webhook_url': '/relative'},
             {'webhook_url': 'https://'}, {'webhook_url': 'https://example.com:99999'},
             {'webhook_url': 'https://user:secret@example.com'},
@@ -359,6 +365,74 @@ class RuleEditorTests(unittest.TestCase):
             session.get(ForwardRule, 7).webhook_url = 'https://example.com/changed'
             session.commit()
         self.assertEqual(self.save(data).status_code, 409)
+
+    def test_webhook_test_sends_current_draft_and_preserves_database_and_token(self):
+        self.login()
+        with self.sessions() as session:
+            session.get(ForwardRule, 7).webhook_token = 'stored-secret'
+            session.commit()
+        original = self.data()
+        body = {'webhook_blogger_name': ' 草稿博主 ', 'webhook_url': 'https://example.com/draft',
+                'webhook_timeout': 12}
+        ids = set()
+        for kind, token, expected in (
+            ('text', None, 'stored-secret'), ('image', 'new-secret', 'new-secret'),
+            ('video', '', ''), ('mixed', None, 'stored-secret'),
+        ):
+            with self.subTest(kind=kind), patch.object(rules, 'post_webhook', AsyncMock(return_value=204)) as sender:
+                response = self.client.post('/api/rules/7/webhook/test',
+                                            json={**body, 'type': kind, 'webhook_token': token}, headers=self.headers)
+                self.assertEqual(response.status_code, 200, response.text)
+                url, actual_token, timeout, payload = sender.await_args.args
+                self.assertEqual((url, actual_token, timeout), (body['webhook_url'], expected, 12))
+                self.assertEqual(set(payload), {'blogger_name', 'message', 'type', 'source', 'event_id', 'created_at'})
+                self.assertEqual(payload['blogger_name'], '草稿博主')
+                self.assertEqual(payload['message'], '这是一条 Webhook 测试消息')
+                self.assertEqual(payload['type'], kind)
+                self.assertEqual(payload['source'], 'telegram')
+                self.assertIs(type(payload['created_at']), int)
+                self.assertTrue(payload['event_id'].startswith('test:rule:7:'))
+                ids.add(payload['event_id'])
+                self.assertEqual(response.json()['status'], 204)
+                self.assertNotIn('stored-secret', response.text)
+                self.assertEqual(self.data(), original)
+        self.assertEqual(len(ids), 4)
+        with self.sessions() as session:
+            self.assertEqual(session.get(ForwardRule, 7).webhook_token, 'stored-secret')
+
+    def test_webhook_test_requires_admin_csrf_and_valid_config(self):
+        body = {'webhook_url': 'https://example.com/hook', 'webhook_blogger_name': '博主'}
+        endpoint = '/api/rules/7/webhook/test'
+        self.assertEqual(self.client.post(endpoint, json=body).status_code, 401)
+        self.login()
+        with patch.object(rules, 'post_webhook', AsyncMock(return_value=200)) as sender:
+            self.assertEqual(self.client.post(endpoint, json=body).status_code, 403)
+            with patch.dict('os.environ', {'WEB_ADMIN_USERNAME': 'someone-else'}):
+                self.assertEqual(self.client.post(endpoint, json=body, headers=self.headers).status_code, 403)
+            for changes in ({'webhook_blogger_name': ''}, {'webhook_url': ''}, {'type': 'file'},
+                            {'webhook_timeout': 0}, {'enable_webhook': False},
+                            {'webhook_token': 'Bearer secret'}, {'webhook_url': '/relative'}):
+                with self.subTest(changes=changes):
+                    response = self.client.post(endpoint, json={**body, **changes}, headers=self.headers)
+                    self.assertEqual(response.status_code, 422, response.text)
+            self.assertEqual(self.client.post('/api/rules/999/webhook/test', json=body,
+                                              headers=self.headers).status_code, 404)
+            sender.assert_not_awaited()
+
+    def test_webhook_test_reports_safe_delivery_failure_without_saving(self):
+        self.login()
+        original = self.data()
+        for error in ('Webhook HTTP 401', 'Webhook 请求超时', 'Webhook 连接失败，请检查地址和网络'):
+            with self.subTest(error=error), patch.object(rules, 'post_webhook', AsyncMock(side_effect=RuntimeError(error))):
+                response = self.client.post('/api/rules/7/webhook/test', headers=self.headers, json={
+                    'webhook_blogger_name': '博主', 'webhook_url': 'https://example.com/hook?token=private',
+                    'webhook_token': 'secret-token',
+                })
+                self.assertEqual(response.status_code, 502)
+                self.assertEqual(response.json()['detail'], error)
+                self.assertNotIn('private', response.text)
+                self.assertNotIn('secret-token', response.text)
+        self.assertEqual(self.data(), original)
 
     def test_webhook_token_can_be_set_preserved_rotated_and_cleared_without_readback(self):
         self.login()
@@ -478,7 +552,7 @@ class TextProcessingTests(unittest.TestCase):
             session.add(ForwardRule(id=7, source_chat_id=1, target_chat_id=2, use_bot=False))
             session.commit()
         with engine.begin() as connection:
-            for field in ('enable_telegram', 'enable_webhook', 'webhook_url', 'webhook_timeout', 'webhook_token'):
+            for field in ('enable_telegram', 'enable_webhook', 'webhook_url', 'webhook_timeout', 'webhook_token', 'webhook_blogger_name'):
                 connection.execute(text(f'ALTER TABLE forward_rules DROP COLUMN {field}'))
         migrate_db(engine)
         migrate_db(engine)
@@ -489,6 +563,7 @@ class TextProcessingTests(unittest.TestCase):
             self.assertEqual(rule.webhook_url, '')
             self.assertEqual(rule.webhook_timeout, 10)
             self.assertEqual(rule.webhook_token, '')
+            self.assertEqual(rule.webhook_blogger_name, '')
             self.assertFalse(rule.use_bot)
             self.assertEqual((rule.source_chat_id, rule.target_chat_id), (1, 2))
 

@@ -66,6 +66,7 @@ class ForwardRule(Base):
     enable_telegram = Column(Boolean, nullable=False, default=True, server_default='1')
     enable_webhook = Column(Boolean, nullable=False, default=False, server_default='0')
     webhook_url = Column(String, nullable=False, default='', server_default='')
+    webhook_blogger_name = Column(String, nullable=False, default='', server_default='')
     webhook_token = Column(String, nullable=False, default='', server_default='')
     webhook_timeout = Column(Integer, nullable=False, default=10, server_default='10')
 
@@ -398,6 +399,7 @@ def migrate_db(engine):
         'enable_telegram': 'ALTER TABLE forward_rules ADD COLUMN enable_telegram BOOLEAN NOT NULL DEFAULT TRUE',
         'enable_webhook': 'ALTER TABLE forward_rules ADD COLUMN enable_webhook BOOLEAN NOT NULL DEFAULT FALSE',
         'webhook_url': "ALTER TABLE forward_rules ADD COLUMN webhook_url VARCHAR NOT NULL DEFAULT ''",
+        'webhook_blogger_name': "ALTER TABLE forward_rules ADD COLUMN webhook_blogger_name VARCHAR NOT NULL DEFAULT ''",
         'webhook_token': "ALTER TABLE forward_rules ADD COLUMN webhook_token VARCHAR NOT NULL DEFAULT ''",
         'webhook_timeout': 'ALTER TABLE forward_rules ADD COLUMN webhook_timeout INTEGER NOT NULL DEFAULT 10',
         'media_allow_text': 'ALTER TABLE forward_rules ADD COLUMN media_allow_text BOOLEAN DEFAULT FALSE',

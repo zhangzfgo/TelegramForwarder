@@ -4,6 +4,8 @@ import hashlib
 import hmac
 import logging
 import os
+import time
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import RedirectResponse
@@ -16,7 +18,8 @@ from telethon import utils as telegram_utils
 
 from enums.enums import AddMode, ForwardMode
 from models.models import Chat, ForwardRule, Keyword, ReplaceRule, get_session
-from utils.rule_editor import CreateRuleDraft, EDIT_FIELDS, PreviewDraft, SaveDraft, editor_data, revision
+from utils.rule_editor import CreateRuleDraft, EDIT_FIELDS, PreviewDraft, SaveDraft, WebhookTestDraft, editor_data, revision
+from utils.webhook import post_webhook
 from utils.rule_preview import preview_text
 from utils.rule_selection import selected_rule, select_rule
 from utils.topics import creates_route_cycle, validate_topic
@@ -235,3 +238,23 @@ def preview_rule(rule_id: int, draft: PreviewDraft, user=Depends(require_admin))
     if not draft.use_bot:
         result['notices'].append('草稿选择用户原生转发，预览保留原文，不执行文字替换和官网尾注。')
     return result
+
+
+@router.post('/api/rules/{rule_id}/webhook/test')
+async def test_webhook(rule_id: int, draft: WebhookTestDraft, user=Depends(require_admin)):
+    with get_session() as session:
+        rule = find_rule(session, rule_id)
+        token = rule.webhook_token if draft.webhook_token is None else draft.webhook_token
+    payload = {
+        'blogger_name': draft.webhook_blogger_name,
+        'message': '这是一条 Webhook 测试消息',
+        'type': draft.type,
+        'source': 'telegram',
+        'event_id': f'test:rule:{rule_id}:{uuid4().hex}',
+        'created_at': int(time.time()),
+    }
+    try:
+        status = await post_webhook(draft.webhook_url, token, draft.webhook_timeout, payload)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+    return {'status': status, 'event_id': payload['event_id']}
