@@ -236,7 +236,7 @@ def preview_rule(rule_id: int, draft: PreviewDraft, user=Depends(require_admin))
         raise HTTPException(status_code=422, detail=result['error'])
     result['notices'] = notices
     if not draft.use_bot:
-        result['notices'].append('草稿选择用户原生转发，预览保留原文，不执行文字替换和官网尾注。')
+        result['notices'].append('草稿选择用户原生转发，预览保留原文，文字替换、官网尾注和底部按钮不生效。')
     return result
 
 

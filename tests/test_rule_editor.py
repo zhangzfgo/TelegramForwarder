@@ -541,8 +541,86 @@ class RuleEditorTests(unittest.TestCase):
             self.assertEqual(response.json()['text'], 'first' if allowed else '')
             self.assertEqual(response.json()['steps'], [])
 
+    def test_link_button_round_trip_preview_and_current_rule_scope(self):
+        self.login()
+        data = self.data()
+        self.assertFalse(data['draft']['enable_link_button'])
+        data['draft'].update(enable_link_button=True, link_button_url=' example.com/中文#about ',
+                             link_button_text=' 打开官网 ')
+        data['draft']['replacements'].append(WEBSITE_RULE.copy())
+        response = self.save(data)
+        self.assertEqual(response.status_code, 200, response.text)
+        saved = self.data()
+        self.assertTrue(saved['draft']['enable_link_button'])
+        self.assertEqual(saved['draft']['link_button_url'], 'https://example.com/中文#about')
+        self.assertEqual(saved['draft']['link_button_text'], '打开官网')
+        self.assertEqual(saved, response.json())
+        self.assertEqual(self.save(data).status_code, 409)
+        self.assertFalse(self.data(5)['draft']['enable_link_button'])
+        response = self.client.post('/api/rules/7/preview', headers=self.headers,
+                                    json={**saved['draft'], 'message': '正文'})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()['text'], '正文')
+        self.assertEqual(response.json()['link_buttons'],
+                         [{'text': '打开官网', 'url': 'https://example.com/中文#about'}])
+        saved['draft']['enable_link_button'] = False
+        self.assertEqual(self.save(saved).status_code, 200)
+        response = self.client.post('/api/rules/7/preview', headers=self.headers,
+                                    json={**saved['draft'], 'message': '正文'})
+        self.assertEqual(response.json()['text'], '正文\n\n官网：https://tradok.cc')
+        self.assertEqual(response.json()['link_buttons'], [])
+
+    def test_invalid_link_button_settings_do_not_save(self):
+        self.login()
+        original = self.data()
+        for changes in (
+            {'link_button_url': ''}, {'link_button_url': 'https://'},
+            {'link_button_url': 'javascript:alert(1)'}, {'link_button_url': 'tg://resolve?domain=example'},
+            {'link_button_url': 'https://user@example.com'},
+            {'link_button_url': 'https://example.com:99999'}, {'link_button_url': 'https://example.com/\nfoo'},
+            {'link_button_url': 'https://example.com\\foo'}, {'link_button_url': 'x' * 2049},
+            {'link_button_text': ' '}, {'link_button_text': 'a\nb'}, {'link_button_text': '名' * 65},
+            {'enable_link_button': 'true'},
+        ):
+            with self.subTest(changes=changes):
+                data = self.data()
+                data['draft'].update(enable_link_button=True, link_button_url='https://example.com')
+                data['draft'].update(changes)
+                response = self.save(data)
+                self.assertEqual(response.status_code, 422, response.text)
+        self.assertEqual(self.data(), original)
+
+    def test_concurrent_button_change_requires_reload(self):
+        self.login()
+        data = self.data()
+        with self.sessions() as session:
+            session.get(ForwardRule, 7).link_button_text = '新按钮文字'
+            session.commit()
+        self.assertEqual(self.save(data).status_code, 409)
+
 
 class TextProcessingTests(unittest.TestCase):
+    def test_link_button_migration_defaults_and_idempotency(self):
+        engine = create_engine('sqlite://')
+        self.addCleanup(engine.dispose)
+        Base.metadata.create_all(engine)
+        with sessionmaker(engine)() as session:
+            session.add_all([Chat(id=1, telegram_chat_id='1'), Chat(id=2, telegram_chat_id='2')])
+            session.add(ForwardRule(id=7, source_chat_id=1, target_chat_id=2))
+            session.add(ReplaceRule(id=41, rule_id=7, **WEBSITE_RULE))
+            session.commit()
+        with engine.begin() as connection:
+            for field in ('enable_link_button', 'link_button_url', 'link_button_text'):
+                connection.execute(text(f'ALTER TABLE forward_rules DROP COLUMN {field}'))
+        migrate_db(engine)
+        migrate_db(engine)
+        with sessionmaker(engine)() as session:
+            rule = session.get(ForwardRule, 7)
+            self.assertFalse(rule.enable_link_button)
+            self.assertEqual(rule.link_button_url, '')
+            self.assertEqual(rule.link_button_text, '🔗 访问官网')
+            self.assertEqual(rule.replace_rules[0].content, WEBSITE_RULE['content'])
+
     def test_webhook_migration_preserves_old_routes_and_can_run_twice(self):
         engine = create_engine('sqlite://')
         self.addCleanup(engine.dispose)

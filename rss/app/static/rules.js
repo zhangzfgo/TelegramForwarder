@@ -77,6 +77,9 @@
       enable_delay: $("enable-delay").checked,
       delay_seconds: $("delay-seconds").valueAsNumber,
       enable_telegram: $("enable-telegram").checked,
+      enable_link_button: $("footer-mode").value === "button",
+      link_button_url: $("footer-url").value.trim(),
+      link_button_text: $("footer-button-text").value.trim(),
       enable_webhook: $("enable-webhook").checked,
       webhook_blogger_name: $("webhook-blogger-name").value.trim(),
       webhook_url: $("webhook-url").value.trim(),
@@ -108,7 +111,15 @@
       ? "白名单为空，所有消息将被拦截。"
       : "反转后的黑名单为空，所有消息将被拦截。";
     $("mode-note").hidden = $("use-bot").value === "true";
-    $("mode-note").textContent = "Telegram 原生转发保留原文，文字替换与官网尾注不生效；Webhook 仍按文字替换配置处理。";
+    $("mode-note").textContent = "Telegram 原生转发保留原文，文字替换、官网尾注和底部按钮不生效；Webhook 仍按文字替换配置处理。";
+    const buttonMode = $("footer-mode").value === "button";
+    $("footer-button-fields").hidden = !buttonMode;
+    $("apply-footer").hidden = buttonMode;
+    $("footer-url").required = buttonMode;
+    $("footer-button-text").required = buttonMode;
+    $("footer-note").textContent = buttonMode
+      ? "保存后生效，不依赖文字替换开关。需要机器人发送；相册以回复消息附带按钮。原官网尾注替换会跳过，正文原有链接保留。"
+      : "点击“添加 / 更新”生成正文尾注替换，再保存。切回此模式会停用底部按钮；需要开启文字替换。";
     $("webhook-url").required = $("enable-webhook").checked;
     $("webhook-blogger-name").required = $("enable-webhook").checked;
     $("webhook-token").disabled = $("clear-webhook-token").checked;
@@ -295,8 +306,11 @@
     $("clear-webhook-token").checked = false;
     $("webhook-timeout").value = d.webhook_timeout;
     const websiteRules = replacements.filter(isWebsiteRule);
+    $("footer-mode").value = d.enable_link_button ? "button" : "text";
+    $("footer-button-text").value = d.link_button_text;
     $("footer-url").value =
-      websiteRules.length === 1 ? websiteUrl(websiteRules[0]) : "";
+      d.enable_link_button ? d.link_button_url
+        : websiteRules.length === 1 ? websiteUrl(websiteRules[0]) : d.link_button_url;
     $("source-title").textContent = data.source;
     $("source-title").title = `规则 #${data.id}`;
     $("target-title").textContent = `→ ${data.target}`;
@@ -503,6 +517,9 @@
     "enable-delay",
     "delay-seconds",
     "enable-telegram",
+    "footer-mode",
+    "footer-url",
+    "footer-button-text",
     "enable-webhook",
     "webhook-url",
     "webhook-blogger-name",
@@ -587,6 +604,7 @@
   });
   $("save-rule").addEventListener("click", async () => {
     if (!current || busy) return;
+    if (!$("footer-url").reportValidity() || !$("footer-button-text").reportValidity()) return;
     if (!$("delay-seconds").reportValidity()) return;
     if (!$("webhook-blogger-name").reportValidity() || !$("webhook-url").reportValidity() || !$("webhook-timeout").reportValidity()) return;
     setBusy(true);
@@ -660,6 +678,15 @@
       $("preview-output").textContent = result.allowed
         ? result.text || "（处理后文字为空）"
         : "这条消息不会进入文字替换阶段。";
+      $("preview-link-buttons").replaceChildren(
+        ...(result.link_buttons || []).map((button) => {
+          const link = node("a", button.text, "button secondary full");
+          link.href = button.url;
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          return link;
+        }),
+      );
       $("preview-steps").replaceChildren(
         ...result.steps.map((step) =>
           node(

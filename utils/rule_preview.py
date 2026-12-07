@@ -15,6 +15,7 @@ def run_preview(draft_data, include_sender):
         from utils.rule_editor import PreviewDraft
         from utils.common import check_keywords
         from utils.text_replacements import apply_replacements
+        from utils.link_button import configured_link_button
 
         draft = PreviewDraft.model_validate(draft_data)
         rule = draft.as_rule()
@@ -24,8 +25,10 @@ def run_preview(draft_data, include_sender):
         allowed = rule.enable_rule and asyncio.run(check_keywords(rule, check_text))
         steps, errors = [], []
         if allowed and rule.use_bot:
-            text, steps, errors = apply_replacements(text, rule)
+            text, steps, errors = apply_replacements(text, rule, skip_website_footer=rule.enable_link_button)
+        button = configured_link_button(rule) if allowed and rule.use_bot else None
         return {'allowed': allowed, 'text': text if allowed else '',
+                         'link_buttons': [button] if button else [],
                          'steps': steps, 'errors': errors,
                          'reason': ('通过文本过滤' if allowed else
                                     '规则已停用' if not rule.enable_rule else '被黑白名单拦截')}

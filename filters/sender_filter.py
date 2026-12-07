@@ -3,6 +3,8 @@ import os
 from filters.base_filter import BaseFilter
 from enums.enums import PreviewMode
 from telethon.errors import FloodWaitError
+from telethon import Button
+from utils.link_button import configured_link_button
 from utils.topics import topic_reply_id, forum_peer
 
 logger = logging.getLogger(__name__)
@@ -82,6 +84,9 @@ class SenderFilter(BaseFilter):
         logger.info(f'使用消息格式: {parse_mode}')
         
         try:
+            button = configured_link_button(rule)
+            if button and not context.is_media_group:
+                context.buttons = list(context.buttons or []) + [[Button.url(button['text'], button['url'])]]
             # 处理媒体组消息
             if context.is_media_group or (context.media_group_messages and context.skipped_media):
                 logger.info(f'准备发送媒体组消息')
@@ -178,7 +183,6 @@ class SenderFilter(BaseFilter):
                     files,
                     caption=caption_text,
                     parse_mode=parse_mode,
-                    buttons=context.buttons,
                     reply_to=topic_reply_id(rule.target_topic_id),
                     link_preview={
                         PreviewMode.ON: True,

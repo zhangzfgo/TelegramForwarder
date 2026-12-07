@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 from enums.enums import ForwardMode
+from utils.link_button import DEFAULT_BUTTON_TEXT, normalize_button_url
 
 
 class DraftModel(BaseModel):
@@ -97,11 +98,20 @@ class RuleDraft(WebhookSettings):
     enable_delay: StrictBool = False
     delay_seconds: int = Field(default=1, strict=True, ge=0, le=2147483647)
     enable_telegram: StrictBool = True
+    enable_link_button: StrictBool = False
+    link_button_url: str = Field(default='', max_length=2048)
+    link_button_text: str = Field(default=DEFAULT_BUTTON_TEXT, max_length=64)
     replacements: list[ReplacementDraft] = Field(default_factory=list, max_length=200)
     keywords: list[KeywordDraft] = Field(default_factory=list, max_length=500)
 
     @model_validator(mode='after')
     def valid_collections(self):
+        self.link_button_url = self.link_button_url.strip()
+        self.link_button_text = self.link_button_text.strip()
+        if self.enable_link_button:
+            self.link_button_url = normalize_button_url(self.link_button_url)
+            if not self.link_button_text or any(ord(c) < 32 or ord(c) == 127 for c in self.link_button_text):
+                raise ValueError('按钮文字不能为空，且不能包含换行或控制字符')
         for items, key in (
             (self.replacements, lambda r: (r.pattern, r.content)),
             (self.keywords, lambda k: (k.keyword, k.is_regex, k.is_blacklist)),
@@ -140,12 +150,16 @@ class PreviewDraft(RuleDraft):
 EDIT_FIELDS = ('enable_rule', 'use_bot', 'forward_mode', 'is_replace',
                'enable_reverse_blacklist', 'enable_reverse_whitelist',
                'enable_delay', 'delay_seconds', 'enable_telegram', 'enable_webhook',
+               'enable_link_button', 'link_button_url', 'link_button_text',
                'webhook_url', 'webhook_timeout', 'webhook_token', 'webhook_blogger_name')
 
 
 def snapshot(rule):
     data = {name: bool(getattr(rule, name)) for name in EDIT_FIELDS
-            if name not in ('forward_mode', 'delay_seconds', 'webhook_url', 'webhook_timeout', 'webhook_token', 'webhook_blogger_name')}
+            if name not in ('forward_mode', 'delay_seconds', 'webhook_url', 'webhook_timeout', 'webhook_token', 'webhook_blogger_name',
+                            'link_button_url', 'link_button_text')}
+    data['link_button_url'] = rule.link_button_url or ''
+    data['link_button_text'] = rule.link_button_text or DEFAULT_BUTTON_TEXT
     data['forward_mode'] = rule.forward_mode.value
     data['delay_seconds'] = rule.delay_seconds if rule.delay_seconds is not None else 1
     data['webhook_url'] = rule.webhook_url or ''
@@ -178,7 +192,7 @@ def editor_data(rule):
     if rule.enable_sync:
         notices.append('此页面仅保存当前规则，不会同步修改其他规则。')
     if not rule.use_bot:
-        notices.append('Telegram 原生转发保留原文，不执行替换和官网尾注；Webhook 仍按文字替换配置处理。')
+        notices.append('Telegram 原生转发保留原文，文字替换、官网尾注和底部按钮不生效；Webhook 仍按文字替换配置处理。')
     if rule.enable_webhook:
         notices.append('正文预览展示 Telegram 的文字处理结果；Webhook 独立执行关键词过滤和文字替换，用 type 表示媒体类型，不调用 AI。')
     if rule.is_filter_user_info:

@@ -36,6 +36,9 @@ class ForwardRule(Base):
     is_replace = Column(Boolean, default=False)
     is_preview = Column(Enum(PreviewMode), nullable=False, default=PreviewMode.FOLLOW)  # 三个值，开，关，按照原消息
     is_original_link = Column(Boolean, default=False)   # 是否附带原消息链接
+    enable_link_button = Column(Boolean, nullable=False, default=False, server_default='0')
+    link_button_url = Column(String, nullable=False, default='', server_default='')
+    link_button_text = Column(String, nullable=False, default='🔗 访问官网', server_default='🔗 访问官网')
     is_ufb = Column(Boolean, default=False)
     ufb_domain = Column(String, nullable=True)
     ufb_item = Column(String, nullable=True,default='main')
@@ -363,6 +366,9 @@ def migrate_db(engine):
 
     # 需要添加的新列及其默认值
     forward_rules_new_columns = {
+        'enable_link_button': 'ALTER TABLE forward_rules ADD COLUMN enable_link_button BOOLEAN NOT NULL DEFAULT FALSE',
+        'link_button_url': "ALTER TABLE forward_rules ADD COLUMN link_button_url VARCHAR NOT NULL DEFAULT ''",
+        'link_button_text': "ALTER TABLE forward_rules ADD COLUMN link_button_text VARCHAR NOT NULL DEFAULT '🔗 访问官网'",
         'is_ai': 'ALTER TABLE forward_rules ADD COLUMN is_ai BOOLEAN DEFAULT FALSE',
         'ai_model': 'ALTER TABLE forward_rules ADD COLUMN ai_model VARCHAR DEFAULT NULL',
         'ai_prompt': 'ALTER TABLE forward_rules ADD COLUMN ai_prompt VARCHAR DEFAULT NULL',

@@ -221,13 +221,19 @@
                     </div>
                   </details>
                   <details>
-                    <summary>官网尾注</summary>
+                    <summary>官网链接（尾注 / 按钮）</summary>
                     <div class="details-body">
-                      <label class="sr-only" for="footer-url">官网地址</label>
+                      <label for="footer-mode">显示方式</label>
+                      <select id="footer-mode">
+                        <option value="text">正文尾注</option>
+                        <option value="button">底部按钮</option>
+                      </select>
+                      <label for="footer-url">链接地址</label>
                       <div class="inline-actions">
                         <input
                           id="footer-url"
                           type="text"
+                          maxlength="2048"
                           placeholder="example.com（无需 http 前缀）"
                           autocomplete="url"
                         /><button
@@ -238,6 +244,11 @@
                           添加 / 更新
                         </button>
                       </div>
+                      <div id="footer-button-fields" hidden>
+                        <label for="footer-button-text">按钮文字</label>
+                        <input id="footer-button-text" type="text" maxlength="64" value="🔗 访问官网" />
+                      </div>
+                      <p id="footer-note" class="hint"></p>
                     </div>
                   </details>
                 </section>
@@ -320,6 +331,7 @@
                     <p id="preview-status" class="result-status"></p>
                     <p class="muted" id="preview-scope"></p>
                     <pre id="preview-output"></pre>
+                    <div id="preview-link-buttons"></div>
                     <details>
                       <summary>处理详情</summary>
                       <ol id="preview-steps"></ol>

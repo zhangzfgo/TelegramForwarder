@@ -29,7 +29,10 @@ class ReplaceFilter(BaseFilter):
             return True
         
         try:
-            message_text, steps, errors = apply_replacements(message_text, rule)
+            message_text, steps, errors = apply_replacements(
+                message_text, rule,
+                skip_website_footer=getattr(rule, 'enable_link_button', False)
+                and getattr(getattr(rule, 'handle_mode', None), 'value', None) != 'EDIT')
             for step in steps:
                 if step['changed']:
                     logger.info('规则 %s: %s，匹配 %s 次，表达式: %s', rule.id,
