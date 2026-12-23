@@ -1,29 +1,29 @@
-import logging
+from copy import copy
 
 from filters.base_filter import BaseFilter
-from utils.permanent_blocklist import messages_are_blocked
-
-logger = logging.getLogger(__name__)
+from utils.permanent_blocklist import filter_album, rule_is_xcsqtg
+from utils.media import collect_messages
 
 
 class PermanentBlockFilter(BaseFilter):
-    """Reject the configured promotional text or images for XCSQTG rules."""
+    """Filter the same album snapshot that the media pipeline will send."""
 
     async def _process(self, context):
-        message = context.event.message
-        messages = [message]
-        if getattr(message, 'grouped_id', None):
-            try:
-                async for item in context.client.iter_messages(
-                        context.event.chat_id, limit=20,
-                        min_id=message.id - 10, max_id=message.id + 10):
-                    if item.grouped_id == message.grouped_id:
-                        messages.append(item)
-            except Exception:
-                logger.warning('读取媒体组进行推广内容检查失败', exc_info=True)
-        hashes = {item.average_hash for item in getattr(context.rule, 'blocked_media', [])}
-        if await messages_are_blocked(context.rule, messages, hashes or None):
-            context.should_forward = False
-            logger.info('规则 %s 命中 XCSQTG 永久排除项', context.rule.id)
+        if not rule_is_xcsqtg(context.rule):
+            return True
+        event = context.event
+        messages = await collect_messages(event)
+        kept, caption = await filter_album(context.rule, messages)
+        if not kept:
+            if not caption:
+                return False
+            # Isolate the sanitized message from other rules and the Webhook branch.
+            event.message = copy(event.message)
+            event.message.media = None
+            context.is_media_group = False
+        elif context.is_media_group:
+            context.filtered_album = kept
+        elif not caption and (not event.message.media or hasattr(event.message.media, 'webpage')):
             return False
+        context.message_text = context.check_message_text = caption
         return True

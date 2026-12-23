@@ -11,7 +11,8 @@ from filters.context import MessageContext
 from filters.delay_filter import DelayFilter
 from filters.keyword_filter import KeywordFilter
 from filters.replace_filter import ReplaceFilter
-from utils.permanent_blocklist import messages_are_blocked
+from utils.permanent_blocklist import filter_album, rule_is_xcsqtg
+from utils.media import collect_messages
 
 logger = logging.getLogger(__name__)
 
@@ -46,26 +47,6 @@ def media_placeholder(message):
     return None
 
 
-async def collect_messages(event):
-    message = event.message
-    group_id = getattr(message, 'grouped_id', None)
-    if group_id is None:
-        return [message]
-    messages = {message.id: message}
-    try:
-        # Match the existing album collection window without downloading files.
-        async with asyncio.timeout(15):
-            await asyncio.sleep(1)
-            async for item in event.client.iter_messages(
-                    event.chat_id, limit=20, min_id=message.id - 10, max_id=message.id + 10):
-                if item.grouped_id == group_id:
-                    messages[item.id] = item
-    except Exception:
-        # A partial album must not be reported as a complete delivery.
-        raise RuntimeError('读取 Webhook 媒体组失败') from None
-    return [messages[key] for key in sorted(messages)]
-
-
 async def source_url(event, message):
     """Link the canonical album message, without requiring a public username."""
     peer = getattr(message, 'peer_id', None)
@@ -88,14 +69,15 @@ async def source_url(event, message):
     return f'https://t.me/c/{channel_id}/{message.id}'
 
 
-def message_payload(rule, chat_id, messages, text, link=None):
+def message_payload(rule, chat_id, messages, text, link=None, *, first=None):
     """Only fields accepted by the receiver; IDs do not depend on album trigger."""
     blogger_name = (getattr(rule, 'webhook_blogger_name', '') or '').strip()
     if not blogger_name:
         logger.warning('规则 %s 未填写 Webhook 博主名称，请在网页配置', rule.id)
         raise ValueError('请先填写 Webhook 博主名称')
     messages = sorted(messages, key=lambda item: item.id)
-    first = messages[0]
+    if first is None:
+        first = messages[0]
     kinds = {media_placeholder(item) for item in messages} & {'image', 'video'}
     kind = 'mixed' if len(kinds) == 2 else next(iter(kinds), 'text')
     if kind == 'text' and not text:
@@ -136,7 +118,7 @@ async def post_webhook(url, token, timeout, payload):
 
 
 async def send_webhook(client, event, chat_id, rule):
-    """Apply text rules in a separate context; no Telegram sending or media I/O."""
+    """Apply rule exclusions in a separate context before classifying media."""
     # DelayFilter replaces event.message. Keep that mutation local to this branch.
     event = copy_event(event)
     context = MessageContext(client, event, chat_id, rule)
@@ -144,20 +126,23 @@ async def send_webhook(client, event, chat_id, rule):
     context.media_group_id = getattr(event.message, 'grouped_id', None)
     context.is_media_group = context.media_group_id is not None
     messages = await collect_messages(event)
-    if context.is_media_group:
+    first = messages[0]
+    if rule_is_xcsqtg(rule):
+        messages, caption = await filter_album(rule, messages)
+        context.message_text = context.check_message_text = caption
+        if not caption and not messages:
+            return False
+    elif context.is_media_group:
         caption = next((item.text for item in messages if item.text), '')
         context.message_text = caption
         context.original_message_text = caption
         context.check_message_text = caption
-    if await messages_are_blocked(rule, messages):
-        logger.info('规则 %s 命中 XCSQTG 永久排除项，跳过 Webhook', rule.id)
-        return False
     if not await KeywordFilter().process(context):
         return False
     await ReplaceFilter().process(context)
 
     payload = message_payload(rule, event.chat_id, messages, context.message_text,
-                              await source_url(event, messages[0]))
+                              await source_url(event, first), first=first)
     if payload is None:
         return False
     await post_webhook(rule.webhook_url, getattr(rule, 'webhook_token', '') or '',

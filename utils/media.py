@@ -1,7 +1,29 @@
+import asyncio
 import logging
 import os
 
 logger = logging.getLogger(__name__)
+
+
+async def collect_messages(event):
+    message = event.message
+    group_id = getattr(message, 'grouped_id', None)
+    if group_id is None:
+        return [message]
+    messages = {message.id: message}
+    try:
+        # Match the existing album collection window without downloading files.
+        async with asyncio.timeout(15):
+            await asyncio.sleep(1)
+            async for item in event.client.iter_messages(
+                    event.chat_id, limit=20, min_id=message.id - 10, max_id=message.id + 10):
+                if item.grouped_id == group_id:
+                    messages[item.id] = item
+    except Exception:
+        # A partial album must not be reported as a complete delivery.
+        raise RuntimeError('读取媒体组失败') from None
+    return [messages[key] for key in sorted(messages)]
+
 
 async def get_media_size(media):
     """获取媒体文件大小"""

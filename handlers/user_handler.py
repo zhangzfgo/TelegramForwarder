@@ -3,8 +3,9 @@ import re
 import logging
 import asyncio
 from utils.common import check_keywords, get_sender_info
-from utils.topics import forward_to_topic
-from utils.permanent_blocklist import messages_are_blocked
+from utils.topics import forward_to_topic, forum_peer, topic_reply_id
+from utils.permanent_blocklist import filter_album, rule_is_xcsqtg
+from utils.media import collect_messages
 
 
 logger = logging.getLogger(__name__)
@@ -18,22 +19,17 @@ async def process_forward_rule(client, event, chat_id, rule):
         return
     
     message_text = event.message.text or ''
+    kept = None
+    if rule_is_xcsqtg(rule):
+        original = await collect_messages(event)
+        kept, message_text = await filter_album(rule, original)
+        if not kept and not message_text:
+            return
     check_message_text = message_text
     # 添加日志
     logger.info(f'处理规则 ID: {rule.id}')
     logger.info(f'消息内容: {message_text}')
     logger.info(f'规则模式: {rule.forward_mode.value}')
-
-    messages_to_check = [event.message]
-    if event.message.grouped_id:
-        async for item in client.iter_messages(
-                event.chat_id, limit=20,
-                min_id=event.message.id - 10, max_id=event.message.id + 10):
-            if item.grouped_id == event.message.grouped_id:
-                messages_to_check.append(item)
-    if await messages_are_blocked(rule, messages_to_check):
-        logger.info(f'规则 ID: {rule.id} 命中 XCSQTG 永久排除项')
-        return
 
 
     if rule.is_filter_user_info:
@@ -55,6 +51,20 @@ async def process_forward_rule(client, event, chat_id, rule):
         try:
             
             
+            if kept is not None:
+                # Telegram cannot edit captions when forwarding by ID.
+                if [m.text for m in kept if m.text] == ([message_text] if message_text else []):
+                    await forward_to_topic(client, target_chat_id, [m.id for m in kept],
+                                           event.chat_id, rule.target_topic_id)
+                    return
+                peer = forum_peer(target_chat_id) if rule.target_topic_id else target_chat_id
+                reply = topic_reply_id(rule.target_topic_id)
+                files = [m.media for m in kept if m.media and not hasattr(m.media, 'webpage')]
+                if files:
+                    await client.send_file(peer, files, caption=message_text, reply_to=reply)
+                elif message_text:
+                    await client.send_message(peer, message_text, reply_to=reply, link_preview=False)
+                return
             if event.message.grouped_id:
                 # 等待一段时间以确保收到所有媒体组消息
                 await asyncio.sleep(1)

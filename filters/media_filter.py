@@ -39,7 +39,7 @@ class MediaFilter(BaseFilter):
 
         
         # 如果是媒体组消息
-        if event.message.grouped_id:
+        if context.is_media_group:
             await self._process_media_group(context)
         else:
             await self._process_single_media(context)
@@ -54,8 +54,15 @@ class MediaFilter(BaseFilter):
         
         logger.info(f'处理媒体组消息 组ID: {event.message.grouped_id}')
         
-        # 等待更长时间让所有媒体消息到达
-        await asyncio.sleep(1)
+        async def album_messages():
+            if hasattr(context, 'filtered_album'):
+                for item in context.filtered_album:
+                    yield item
+                return
+            await asyncio.sleep(1)
+            async for item in event.client.iter_messages(
+                    event.chat_id, limit=20, min_id=event.message.id - 10, max_id=event.message.id + 10):
+                yield item
         
         # 获取媒体类型设置
         media_types = None
@@ -70,12 +77,7 @@ class MediaFilter(BaseFilter):
         total_media_count = 0  # 总媒体数量
         blocked_media_count = 0  # 被屏蔽的媒体数量
         try:
-            async for message in event.client.iter_messages(
-                event.chat_id,
-                limit=20,
-                min_id=event.message.id - 10,
-                max_id=event.message.id + 10
-            ):
+            async for message in album_messages():
                 if message.grouped_id == event.message.grouped_id:
                     if message.media:
                         total_media_count += 1

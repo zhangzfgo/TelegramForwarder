@@ -4,6 +4,7 @@ import pytz
 import asyncio
 from utils.constants import TEMP_DIR
 from utils.media import get_max_media_size
+from utils.permanent_blocklist import rule_is_xcsqtg
 
 from filters.base_filter import BaseFilter
 
@@ -30,7 +31,7 @@ class InitFilter(BaseFilter):
         # logger.info(f"InitFilter处理消息前，context: {context.__dict__}")
         try:
             #处理媒体组消息
-            if event.message.grouped_id:
+            if event.message.grouped_id and not rule_is_xcsqtg(rule):
                 # 等待更长时间让所有媒体消息到达
                 # await asyncio.sleep(1)
                 
