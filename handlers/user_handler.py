@@ -4,7 +4,7 @@ import logging
 import asyncio
 from utils.common import check_keywords, get_sender_info
 from utils.topics import forward_to_topic
-from utils.permanent_blocklist import message_is_blocked
+from utils.permanent_blocklist import messages_are_blocked
 
 
 logger = logging.getLogger(__name__)
@@ -24,7 +24,14 @@ async def process_forward_rule(client, event, chat_id, rule):
     logger.info(f'消息内容: {message_text}')
     logger.info(f'规则模式: {rule.forward_mode.value}')
 
-    if await message_is_blocked(rule, event.message):
+    messages_to_check = [event.message]
+    if event.message.grouped_id:
+        async for item in client.iter_messages(
+                event.chat_id, limit=20,
+                min_id=event.message.id - 10, max_id=event.message.id + 10):
+            if item.grouped_id == event.message.grouped_id:
+                messages_to_check.append(item)
+    if await messages_are_blocked(rule, messages_to_check):
         logger.info(f'规则 ID: {rule.id} 命中 XCSQTG 永久排除项')
         return
 
