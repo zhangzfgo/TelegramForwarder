@@ -14,6 +14,7 @@ from filters.init_filter import InitFilter
 from filters.reply_filter import ReplyFilter
 from filters.rss_filter import RSSFilter
 from filters.push_filter import PushFilter
+from filters.permanent_block_filter import PermanentBlockFilter
 logger = logging.getLogger(__name__)
 
 async def process_forward_rule(client, event, chat_id, rule):
@@ -36,6 +37,7 @@ async def process_forward_rule(client, event, chat_id, rule):
 
     # 添加初始化过滤器
     filter_chain.add_filter(InitFilter())
+    filter_chain.add_filter(PermanentBlockFilter())
 
     # 延迟处理过滤器（如果启用了延迟处理）
     filter_chain.add_filter(DelayFilter())

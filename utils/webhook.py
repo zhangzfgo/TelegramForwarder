@@ -11,6 +11,7 @@ from filters.context import MessageContext
 from filters.delay_filter import DelayFilter
 from filters.keyword_filter import KeywordFilter
 from filters.replace_filter import ReplaceFilter
+from utils.permanent_blocklist import messages_are_blocked
 
 logger = logging.getLogger(__name__)
 
@@ -148,6 +149,9 @@ async def send_webhook(client, event, chat_id, rule):
         context.message_text = caption
         context.original_message_text = caption
         context.check_message_text = caption
+    if await messages_are_blocked(rule, messages):
+        logger.info('规则 %s 命中 XCSQTG 永久排除项，跳过 Webhook', rule.id)
+        return False
     if not await KeywordFilter().process(context):
         return False
     await ReplaceFilter().process(context)

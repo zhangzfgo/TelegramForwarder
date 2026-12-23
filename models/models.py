@@ -113,6 +113,7 @@ class ForwardRule(Base):
     source_chat = relationship('Chat', foreign_keys=[source_chat_id], back_populates='source_rules')
     target_chat = relationship('Chat', foreign_keys=[target_chat_id], back_populates='target_rules')
     keywords = relationship('Keyword', back_populates='rule')
+    blocked_media = relationship('BlockedMedia', back_populates='rule', cascade="all, delete-orphan")
     replace_rules = relationship('ReplaceRule', back_populates='rule', cascade="all, delete-orphan",
                                  order_by=lambda: ReplaceRule.ordering())
     media_types = relationship('MediaTypes', uselist=False, back_populates='rule', cascade="all, delete-orphan")
@@ -137,6 +138,18 @@ class Keyword(Base):
     __table_args__ = (
         UniqueConstraint('rule_id', 'keyword','is_regex','is_blacklist', name='unique_rule_keyword_is_regex_is_blacklist'),
     )
+
+
+class BlockedMedia(Base):
+    __tablename__ = 'blocked_media'
+
+    id = Column(Integer, primary_key=True)
+    rule_id = Column(Integer, ForeignKey('forward_rules.id'), nullable=False)
+    sha256 = Column(String, nullable=False)
+    average_hash = Column(String, nullable=False)
+
+    rule = relationship('ForwardRule', back_populates='blocked_media')
+    __table_args__ = (UniqueConstraint('rule_id', 'sha256', name='unique_rule_blocked_media'),)
 
 class ReplaceRule(Base):
     __tablename__ = 'replace_rules'
@@ -351,6 +364,10 @@ def migrate_db(engine):
             if 'media_extensions' not in existing_tables:
                 logging.info("创建media_extensions表...")
                 MediaExtensions.__table__.create(engine)
+
+            if 'blocked_media' not in existing_tables:
+                logging.info("创建blocked_media表...")
+                BlockedMedia.__table__.create(engine)
                 
     except Exception as e:
         logging.error(f'迁移媒体类型数据时出错: {str(e)}')
@@ -523,6 +540,32 @@ def migrate_db(engine):
         logging.error(f'更新唯一约束时出错: {str(e)}')
 
 
+def seed_xcsqtg_blocklist(engine):
+    """Add the supplied ad text and image fingerprints to XCSQTG rules."""
+    from utils.permanent_blocklist import BLOCKED_IMAGE_FINGERPRINTS, BLOCKED_TEXT_TERMS
+
+    with engine.begin() as connection:
+        rules = connection.execute(text("""
+            SELECT f.id
+            FROM forward_rules f
+            JOIN chats c ON c.id = f.source_chat_id
+            WHERE lower(coalesce(c.name, '')) LIKE '%xcsqtg%'
+               OR coalesce(c.name, '') LIKE '%星辰%'
+               OR coalesce(c.name, '') LIKE '%B圈实时监控、资讯%'
+        """)).scalars().all()
+        for rule_id in rules:
+            for term in BLOCKED_TEXT_TERMS:
+                connection.execute(text("""
+                    INSERT OR IGNORE INTO keywords (rule_id, keyword, is_regex, is_blacklist)
+                    VALUES (:rule_id, :keyword, 0, 1)
+                """), {'rule_id': rule_id, 'keyword': term})
+            for sha256, average_hash in BLOCKED_IMAGE_FINGERPRINTS.items():
+                connection.execute(text("""
+                    INSERT OR IGNORE INTO blocked_media (rule_id, sha256, average_hash)
+                    VALUES (:rule_id, :sha256, :average_hash)
+                """), {'rule_id': rule_id, 'sha256': sha256, 'average_hash': average_hash})
+
+
 def init_db():
     """初始化数据库"""
     # 创建数据库文件夹
@@ -534,6 +577,7 @@ def init_db():
 
     # 然后进行必要的迁移
     migrate_db(engine)
+    seed_xcsqtg_blocklist(engine)
 
     return engine
 
