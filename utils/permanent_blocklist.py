@@ -9,6 +9,7 @@ from PIL import Image
 
 logger = logging.getLogger(__name__)
 BLOCKED_SOURCE_ALIASES = ("星辰", "xcsqtg", "b圈实时监控、资讯")
+BLOCKED_SOURCE_CHAT_IDS = frozenset({"3164818355"})
 BLOCKED_TEXT_TERMS = ("星辰社群", "xcsqme", "discord.gg/xcsqme")
 BLOCKED_IMAGE_SHA256 = frozenset({
     "c31da972a5cac4963d57497f929f6c3852e518f970fe4ca68bac9d72ab8778bb",
@@ -35,6 +36,8 @@ def rule_is_xcsqtg(rule):
     source = getattr(rule, "source_chat", None)
     candidates = (getattr(source, "name", ""), getattr(source, "username", ""),
                   getattr(source, "telegram_chat_id", ""))
+    if str(getattr(source, "telegram_chat_id", "")) in BLOCKED_SOURCE_CHAT_IDS:
+        return True
     return any(any(alias in _normalize(candidate) for alias in BLOCKED_SOURCE_ALIASES)
                for candidate in candidates)
 

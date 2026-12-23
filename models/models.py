@@ -552,6 +552,7 @@ def seed_xcsqtg_blocklist(engine):
             WHERE lower(coalesce(c.name, '')) LIKE '%xcsqtg%'
                OR coalesce(c.name, '') LIKE '%星辰%'
                OR coalesce(c.name, '') LIKE '%B圈实时监控、资讯%'
+               OR c.telegram_chat_id = '3164818355'
         """)).scalars().all()
         for rule_id in rules:
             for term in BLOCKED_TEXT_TERMS:
